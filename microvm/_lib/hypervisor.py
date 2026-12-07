@@ -318,6 +318,15 @@ class Hypervisor:
             argv = ["sudo", "-E"] + argv
         self._proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
         self._proc._log = log  # keep the handle
+        # serve runs as root and creates console.log root-owned; make it world-readable up front so ANY
+        # reader in this (non-root) job - wait_for OR a builder's own console reader (archboot) - can tail
+        # it live. Best-effort; the file appears slightly after boot, so retry a few times.
+        if os.geteuid() != 0 and shutil.which("sudo"):
+            for _ in range(20):
+                if serial.exists():
+                    subprocess.run(["sudo", "-n", "chmod", "a+r", str(serial)], capture_output=True)
+                    break
+                time.sleep(0.25)
         return self._wait_up_sync(time.monotonic() + timeout)
 
     def _stop_sync(self):

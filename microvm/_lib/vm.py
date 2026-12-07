@@ -37,3 +37,31 @@ class AsyncEasyVM(Hypervisor):
         local = os.environ.get("EASYHV_LISTEN") or "127.0.0.1:18080"
         super().__init__("http://" + local, binary=b, work=work, **kw)
         self.daemon_work = daemon_work
+
+
+async def run_builder(builder, work, param=None, value=None):
+    """Invoke a builder module's entry with one consistent contract, whatever it is named:
+      build(work[, value]) | build_rootfs(work)+boot_and_configure(...) | main().
+    The entry is CALLED in a thread (a sync `main()` may itself run asyncio.run); if it returns a
+    coroutine (async `build`), that coroutine is awaited on our loop."""
+    import asyncio, pathlib, os, sys
+    work = pathlib.Path(work)
+
+    def _pick_and_call():
+        if hasattr(builder, "build"):
+            return builder.build(work, value) if param in ("distro", "desktop") else builder.build(work)
+        if hasattr(builder, "build_rootfs"):
+            tree = builder.build_rootfs(work)
+            return builder.boot_and_configure(work, tree, work / "nixos.raw")
+        os.environ["EASYVM_WORK"] = str(work)
+        old = sys.argv
+        sys.argv = [getattr(builder, "__name__", "builder"), str(work)]
+        try:
+            return builder.main()
+        finally:
+            sys.argv = old
+
+    r = await asyncio.to_thread(_pick_and_call)
+    if asyncio.iscoroutine(r):
+        r = await r
+    return r

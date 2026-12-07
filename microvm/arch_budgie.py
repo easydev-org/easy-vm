@@ -30,19 +30,12 @@ SMOKE = dict(
 
 
 async def build(work: pathlib.Path) -> None:
-    """Run this guest's builder; it writes the compressed disk(s) named in OUTPUTS into `work`."""
-    import sys, importlib, asyncio
-    from pathlib import Path
-    work = Path(work)
-    lib = Path(__file__).resolve().parent / "_lib"
-    sys.path.insert(0, str(lib))      # builders use plain `import seedboot`, `import agentboot`
+    """Run this guest's builder (build_rootfs+boot for nixos, main for freebsd, build otherwise)."""
+    import importlib, sys
+    sys.path.insert(0, str((__import__("pathlib").Path(__file__).resolve().parent / "_lib")))
+    from vm import run_builder
     builder = importlib.import_module(BUILD_SCRIPT)
-    if BUILD_PARAM in ("distro", "desktop"):
-        r = builder.build(work, BUILD_VALUE)
-    else:
-        r = builder.build(work)
-    if asyncio.iscoroutine(r):
-        await r
+    await run_builder(builder, __import__("pathlib").Path(work), BUILD_PARAM, BUILD_VALUE)
 
 def tasks():
     return guest_tasks(DISTRO, build, OUTPUTS, SMOKE)
