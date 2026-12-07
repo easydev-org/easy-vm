@@ -300,7 +300,10 @@ class Hypervisor:
             f["tap"] = None
         cfg = self.work / "machine.toml"
         serial = self.work / "console.log"
-        cfg.write_text(toml_config(f, work_dir=str(self.work / "run"), serial_log=str(serial)))
+        # work_dir = self.work (NOT self.work/run): easy-hypervisor serves the guest bootstrap from
+        # <work_dir>/shared, and seedboot writes the bootstrap to <work>/shared. They must be the
+        # same directory or the guest gets a 404 and prints EASYVM-BOOTSTRAP-SKIPPED (arch-minimal).
+        cfg.write_text(toml_config(f, work_dir=str(self.work), serial_log=str(serial)))
         try:
             serial.unlink()
         except FileNotFoundError:

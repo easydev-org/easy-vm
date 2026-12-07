@@ -25,7 +25,7 @@ SMOKE = dict(
     settle=20,
     screenshot=False,
     agent_exec=True,
-    disk="void.raw",
+    disk="void-musl.raw",
 )
 
 
