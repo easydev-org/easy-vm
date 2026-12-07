@@ -51,9 +51,10 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
     mod = _modname(distro)
     # self-provisioning build script (runs on the child; cwd = workspace, microvm/ uploaded here)
     build_code = (
-        "import asyncio, os, subprocess, sys\n"
+        "print('BUILD: start', flush=True)\n"
+        "import asyncio, os, subprocess, sys, traceback\n"
         "from pathlib import Path\n"
-        "# GitHub runners expose /dev/kvm as root:kvm 660; the build boots a nested guest.\n"
+        "print('BUILD: cwd', os.getcwd(), flush=True)\n"
         "subprocess.run(['sudo','chmod','666','/dev/kvm'], check=False)\n"
         "# 1) the deprecated daemon is gone: builder uses our Hypervisor (via _lib/vm.py); install the\n"
         "#    easyvm-client *tools* (rootfs/oci helpers) and easy-hypervisor (the VMM).\n"
@@ -74,9 +75,11 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
         "sp.run([sys.executable,'-m','gharunner.oci','pull',f'ghcr.io/{repo}:microvm-bzImage',str(work),\n"
         "        '--password',os.environ.get('GITHUB_TOKEN','')],check=False)\n"
         "# 3) run the guest's build()\n"
+        f"print('BUILD: importing {mod}', flush=True)\n"
         f"from {mod} import build\n"
+        "print('BUILD: running build()', flush=True)\n"
         "asyncio.run(build(work))\n"
-        "print('built into', work)\n"
+        "print('BUILD: done ->', work, flush=True)\n"
     )
     jobs = [Job("build", kind="python", code=build_code, timeout=3600)]
     for tag, f in outputs:
