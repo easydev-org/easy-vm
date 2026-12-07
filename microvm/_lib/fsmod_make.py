@@ -70,9 +70,26 @@ def main() -> int:
         ed.open(out, format="raw")
         ed.mkfs()                       # appliance mkfs/ext4 or newfs/UFS2 on the target
         ed.mount()                      # the appliance mounts the target at /mnt
-        # PUT the tar as ONE file, then extract it with the APPLIANCE's own tar into /mnt.
-        ed.agent.write("/tmp/easyvm-tree.tar", tree.read_bytes())
-        code, log = ed.run("tar -xf /tmp/easyvm-tree.tar -C /mnt")
+        # PUT the tar in CHUNKS, then concatenate + extract with the APPLIANCE's own tar. A single
+        # write of a 100-700 MiB tar overflows the agent connection (Broken pipe / Connection reset,
+        # MEASURED on debian/fedora/ubuntu trees). 24 MiB chunks stay well under the wire limit.
+        CHUNK = 8 * 1024 * 1024
+        parts = []
+        total = 0
+        with open(tree, "rb") as f:
+            i = 0
+            while True:
+                chunk = f.read(CHUNK)
+                if not chunk:
+                    break
+                part = "/tmp/evm-tree.part%05d" % i
+                ed.agent.write(part, chunk)
+                parts.append(part)
+                total += len(chunk)
+                i += 1
+        print("fsmod_make: pushed %d chunk(s), %d MiB total" % (len(parts), total >> 20))
+        code, log = ed.run("cat /tmp/evm-tree.part* > /tmp/easyvm-tree.tar && rm -f /tmp/evm-tree.part* "
+                           "&& tar -xf /tmp/easyvm-tree.tar -C /mnt")
         if code != 0:
             raise SystemExit("fsmod_make: tar -xf into /mnt failed (%d): %s" % (code, log[-2000:]))
         ed.umount()
