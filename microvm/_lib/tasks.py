@@ -103,7 +103,7 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
         jobs.append(Job(f"publish-{tag}", kind="file", action="put",
                         src=f"evm/{f}", dst=f"ghcr.io/{repo}:{tag}",
                         token_env="GITHUB_TOKEN", needs=("build",)))
-    ws = Workspace.from_dir(".", include=["microvm/**/*.py"])
+    ws = Workspace.from_dir(".", include=["microvm/*.py", "microvm/**/*.py"])
     return Task(f"{distro}-prepare", os=os_name, needs_caps=("python", "docker", "kvm"),
                 jobs=tuple(jobs), upload=ws)
 
