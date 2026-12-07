@@ -25,6 +25,7 @@ def toolchain_job(name: str = "toolchain", needs: tuple[str, ...] = ()) -> Job:
     smoke Task includes this instead of inlining the same shell."""
     return Job(name, kind="shell", needs=needs, timeout=900, shell=(
         "set -euo pipefail\n"
+        "sudo chmod 666 /dev/kvm 2>/dev/null || true\n"
         "need=''; for c in zstd ip dnsmasq curl gh; do command -v $c >/dev/null 2>&1 || need=\"$need $c\"; done\n"
         "[ -z \"$need\" ] || (apt-get -qq update && apt-get -y -qq install --no-install-recommends $need >/dev/null)\n"
         f"run=$(gh api 'repos/{EASY_HYPERVISOR_REPO}/actions/runs?per_page=20' "
@@ -52,6 +53,8 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
     build_code = (
         "import asyncio, os, subprocess, sys\n"
         "from pathlib import Path\n"
+        "# GitHub runners expose /dev/kvm as root:kvm 660; the build boots a nested guest.\n"
+        "subprocess.run(['sudo','chmod','666','/dev/kvm'], check=False)\n"
         "# 1) the deprecated daemon is gone: builder uses our Hypervisor (via _lib/vm.py); install the\n"
         "#    easyvm-client *tools* (rootfs/oci helpers) and easy-hypervisor (the VMM).\n"
         "subprocess.run([sys.executable,'-m','pip','install','--quiet',\n"
