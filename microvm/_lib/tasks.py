@@ -23,8 +23,9 @@ def toolchain_job(name: str = "toolchain", needs: tuple[str, ...] = ()) -> Job:
     """A reusable Job that installs the smoke toolchain on a ubuntu child: zstd/ip/dnsmasq/curl/gh, then
     downloads easy-hypervisor's newest build artifact to /usr/local/bin/easy-hypervisor. Every guest's
     smoke Task includes this instead of inlining the same shell."""
-    return Job(name, kind="shell", needs=needs, timeout=900, sudo=True, shell=(
+    return Job(name, kind="shell", needs=needs, timeout=900, shell=(
         "set -euo pipefail\n"
+        "sudo chmod 666 /dev/kvm 2>/dev/null || true\n"
         "need=''; for c in zstd ip dnsmasq curl gh; do command -v $c >/dev/null 2>&1 || need=\"$need $c\"; done\n"
         "[ -z \"$need\" ] || (apt-get -qq update && apt-get -y -qq install --no-install-recommends $need >/dev/null)\n"
         f"run=$(gh api 'repos/{EASY_HYPERVISOR_REPO}/actions/runs?per_page=20' "
@@ -50,12 +51,12 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
     mod = _modname(distro)
     # self-provisioning build script (runs on the child; cwd = workspace, microvm/ uploaded here)
     build_code = (
-        "import asyncio, os, subprocess, sys, traceback\n"
         "print('BUILD: start', flush=True)\n"
+        "import asyncio, os, subprocess, sys, traceback\n"
         "from pathlib import Path\n"
         "print('BUILD: cwd', os.getcwd(), flush=True)\n"
         "sys.path.insert(0, os.getcwd())  # kind=python runs a temp file; add the workspace for `import microvm`\n"
-
+        "subprocess.run(['sudo','chmod','666','/dev/kvm'], check=False)\n"
         "# 1) the deprecated daemon is gone: builder uses our Hypervisor (via _lib/vm.py); install the\n"
         "#    easyvm-client *tools* (rootfs/oci helpers) and easy-hypervisor (the VMM).\n"
         "subprocess.run([sys.executable,'-m','pip','install','--quiet',\n"
@@ -97,7 +98,7 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
     )
     tok = os.environ.get("GITHUB_TOKEN", "")
     jobs = [Job("build", kind="python", code=build_code, timeout=3600,
-                env={"GITHUB_TOKEN": tok}, sudo=True)]
+                env={"GITHUB_TOKEN": tok})]
     for tag, f in outputs:
         jobs.append(Job(f"publish-{tag}", kind="file", action="put",
                         src=f"evm/{f}", dst=f"ghcr.io/{repo}:{tag}",
@@ -136,7 +137,7 @@ def smoke_task(distro: str, outputs, smoke: dict, *, os_name: str = "ubuntu-late
         "    subprocess.run(['zstd','-d','--sparse','-f',str(z),'-o',str(z.with_suffix(''))],check=True)\n"
         "asyncio.run(run_smoke(work, SMOKE, binary='/usr/local/bin/easy-hypervisor'))\n"
     )
-    boot = Job("boot", kind="python", code=boot_code, timeout=2700, needs=("toolchain",), sudo=True)
+    boot = Job("boot", kind="python", code=boot_code, timeout=2700, needs=("toolchain",))
     return Task(f"{distro}-smoke", os=os_name, needs=(f"{distro}-prepare",),
                 needs_caps=("kvm",), jobs=tuple(pulls) + (toolchain, boot))
 
