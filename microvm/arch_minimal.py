@@ -12,9 +12,9 @@ import pathlib
 from ._lib.tasks import guest_tasks
 
 DISTRO = "arch-minimal"
-BUILD_SCRIPT = "archboot"
-BUILD_PARAM = 'desktop'     # which kwarg the builder takes ("distro"/"desktop"/None)
-BUILD_VALUE = '0'
+BUILD_SCRIPT = "bootdistro"
+BUILD_PARAM = 'distro'     # unified: arch now builds via bootdistro (reverse-agent), like the other distros
+BUILD_VALUE = 'arch'
 # (ghcr tag, file the build produces) - one tag per file
 OUTPUTS = [("rootfs-arch-minimal-disk", "arch.raw.zst")]
 

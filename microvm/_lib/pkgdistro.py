@@ -108,6 +108,21 @@ DISTRIBUTIONS = {
     # per row like any other package - no special case. What musl-ness changes is the set of
     # binaries that will RUN: `guestcfg`'s helper calls into the tree use the guest's own shell and
     # coreutils, which exist for musl too.
+    "arch": {
+        # ARCH, via the SAME bootdistro reverse-agent path as every other row (replaces the old
+        # archboot/seedboot + pacman-over-share flow: that guest curled its bootstrap from the share and
+        # pacman resolved the Arch CDN from INSIDE the guest, which kept failing on DNS). Here the
+        # installer is driven step by step over the reverse agent, exactly like alpine/debian/void.
+        "lxc": {"distro": "archlinux", "release": "current"},
+        "prefix": "arch",
+        # minimal systemd Arch: base + kmod (modprobe/lsmod) + e2fsprogs (resize2fs). openssh comes from
+        # the base group dependencies; guestcfg enables sshd on the systemd family.
+        "packages": ["base", "kmod", "e2fsprogs"],
+        # pacman: sync the db then install without prompting. --needed keeps it idempotent.
+        "install": ["/usr/bin/pacman", "-Sy", "--noconfirm", "--needed"],
+        "kernel_glob": None,
+    },
+
     "void": {
         # FROM LXC NOW, LIKE EVERY OTHER ROW. Its own ROOTFS tarball is equally good, but the point of
         # this file's arrangement is ONE upstream with ONE lookup: a version bump is an edit to

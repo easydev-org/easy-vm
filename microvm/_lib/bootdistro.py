@@ -282,6 +282,21 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
         put(tree / "etc/apk/repositories", "%s/main\n%s/community\n" % (base, base))
         say("alpine repositories at %s" % base)
 
+    # ARCH: a known-good pacman mirror (the LXC tree's mirrorlist can be stale/placeholder). The
+    # official CDN is one host; the guest reaches it over the same networkd/DNS path as debian/fedora.
+    if distro == "arch":
+        (tree / "etc/pacman.d").mkdir(parents=True, exist_ok=True)
+        put(tree / "etc/pacman.d/mirrorlist",
+            "Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n"
+            "Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch\n")
+        # pacman: no PGP prompts in a throwaway build guest (matches the old archboot SigLevel=Never)
+        pac = tree / "etc/pacman.conf"
+        if pac.exists():
+            txt = pac.read_text(errors="replace")
+            if "SigLevel = Never" not in txt:
+                pac.write_text(txt.replace("[options]", "[options]\nSigLevel = Never", 1))
+        say("arch mirrorlist + pacman.conf written")
+
     say("files written for easyvm-%s" % prefix)
 
 
