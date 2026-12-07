@@ -38,6 +38,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -90,59 +91,21 @@ def _tar_tree(tree: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     return dest
 
 
-def _ensure_docker_cli() -> None:
-    """Make sure a `docker` CLI exists in THIS container, installing the static binary if not.
-
-    The step image may predate the docker-CLI layer (the pinned `easyvm-client:v0.0.5` does), but the
-    job container has the HOST docker socket mounted (`/var/run/docker.sock`), so only the CLIENT is
-    needed - the daemon is the host's. The static build is a single binary and needs no daemon/deps.
-    MEASURED on debian-minimal 7f1e0b6: `FileNotFoundError: 'docker'` on the first appliance run.
-    """
-    if shutil.which("docker"):
-        return
-    ver = "27.3.1"
-    url = "https://download.docker.com/linux/static/stable/x86_64/docker-%s.tgz" % ver
-    say("docker CLI missing - installing static %s" % ver)
-    r = subprocess.run(["sh", "-c",
-                        "curl -fsSL %s | tar -xz --strip-components=1 -C /usr/local/bin docker/docker"
-                        % url], capture_output=True, text=True)
-    if r.returncode != 0 or not shutil.which("docker"):
-        raise SystemExit("agentdisk: could not install docker CLI:\n%s%s"
-                         % (r.stdout[-1000:], r.stderr[-1000:]))
-
-
 def _make_disk(work: pathlib.Path, tree_tar: pathlib.Path, out: pathlib.Path, fs: str,
                size_gib: int) -> None:
-    """Create + populate the target disk by RUNNING the easyfsmod runtime image.
+    """Create + populate the target disk with easyfsmod's Editor, run LOCALLY (no docker, no daemon).
 
-    `docker run --rm --device /dev/kvm --volumes-from "$HOSTNAME"` so the appliance's nested qemu has
-    KVM and the container sees this job's volume (the work dir) at the SAME path - which is why every
-    path below is absolute. The runtime image carries qemu + the appliance disk/kernel, so neither is
-    in the step image.
-    """
-    image = APPLIANCE_IMAGE[fs]
-    _ensure_docker_cli()
+    easyfsmod's Editor boots the appliance with `qemu-system-x86_64` DIRECTLY on this host: it attaches
+    the target disk as /dev/vdb, and the appliance's own mkfs/newfs + easyvm-agent (over HTTP) make the
+    filesystem and extract the tree. It needs only `qemu-system-x86_64`, `qemu-img` and (for speed)
+    /dev/kvm - all present on the ubuntu runner. The appliance's disk + kernel come from the
+    `easyfsmod-<os>-disk` / `easyfsmod-<os>-kernel` ghcr tags (pulled automatically by Editor)."""
     here = pathlib.Path(__file__).resolve().parent
     script = here / "fsmod_make.py"
-    host = os.environ.get("HOSTNAME", "")
-    cmd = ["docker", "run", "--rm", "--device", "/dev/kvm"]
-    # = `--volumes-from` IS THE MOUNT, NOT AN EXTRA `-v` ================================
-    #
-    # MEASURED on debian-minimal 86803ff: `fsmod_make.py` was "[Errno 2] No such file" INSIDE the
-    # container. The cause was an explicit `-v <work>:<work>`: `<work>` is `/__w/...` inside THIS job
-    # container, but the docker daemon runs on the HOST, where `/__w/...` does not exist - so the bind
-    # was an EMPTY host path shadowing the real one. `--volumes-from $HOSTNAME` reuses this container's
-    # ACTUAL mounts (where `/__w/...` IS `/home/runner/work` on the host), which is exactly how the
-    # sd-linux proof-of-concept passes the workspace. So the volumes-from IS the mount; no `-v`.
-    if not host:
-        raise SystemExit("agentdisk: no HOSTNAME to --volumes-from; cannot mount the work dir")
-    cmd += ["--volumes-from", host]
-    # THE IMAGE'S ENTRYPOINT IS `easyfsmod` (its CLI); override it so we run OUR script with python3.
-    cmd += ["--entrypoint", "python3", image, str(script),
-            "--work", str(work), "--tree", str(tree_tar),
-            "--out", str(out), "--fs", fs, "--size-gib", str(size_gib)]
-    say("docker run appliance: %s" % image)
-    r = subprocess.run(cmd, text=True, capture_output=True)
+    say("easyfsmod (qemu direct, appliance from ghcr): fs=%s" % fs)
+    r = subprocess.run([sys.executable, str(script), "--work", str(work), "--tree", str(tree_tar),
+                        "--out", str(out), "--fs", fs, "--size-gib", str(size_gib)],
+                       text=True, capture_output=True)
     if r.returncode != 0:
         tail = ("\n".join((r.stdout or "").splitlines()[-40:]) + "\n" +
                 "\n".join((r.stderr or "").splitlines()[-40:]))
@@ -183,7 +146,7 @@ def _daemon_agent(daemon_url: str, path: str, *, body: dict | None = None,
     return int(ans.get("status") or 0), ans.get("output") or ""
 
 
-async def _agent_exec(daemon_url: str, line: str, *, timeout: float = 1800.0) -> None:
+async def _agent_exec(vm, line: str, *, timeout: float = 1800.0) -> None:
     """Run ONE shell line in the guest via easyvm-agent's REVERSE channel and FAIL on non-zero.
 
     The line runs in the GUEST's own `/bin/sh` and root - the target's `apt-get`/`useradd`/`pwd_mkdb`,
@@ -196,8 +159,7 @@ async def _agent_exec(daemon_url: str, line: str, *, timeout: float = 1800.0) ->
     # `output` is the combined stdout+stderr TEXT (not the old HTTP `{"code":..,"stdout":..}` JSON).
     # So success is `status == 0`, and there is no JSON to parse. MEASURED against daemon 45be4b4.
     """
-    code, out = _daemon_agent(daemon_url, "/exec",
-                              body={"sh": line, "timeout": int(timeout)}, timeout=timeout)
+    code, out = await vm.exec_agent(line, timeout=timeout)
     if code != 0:
         raise SystemExit("agentdisk: step FAILED (exit %d): %s\n%s"
                          % (code, line, (out or "")[-4000:]))
@@ -206,7 +168,7 @@ async def _agent_exec(daemon_url: str, line: str, *, timeout: float = 1800.0) ->
             say("  | %s" % ln[:200])
 
 
-async def _wait_agent(daemon_url: str, *, budget: int = 600,
+async def _wait_agent(vm, *, budget: int = 600,
                       console: pathlib.Path | None = None) -> None:
     """Poll `/healthz` until the guest's easyvm-agent answers (it starts from the tree's unit).
 
@@ -221,8 +183,11 @@ async def _wait_agent(daemon_url: str, *, budget: int = 600,
     last_status = None
     while time.monotonic() < deadline:
         try:
-            last_status, last = _daemon_agent(daemon_url, "/healthz", timeout=8)
-            if last_status == 200:
+            # the guest's easyvm-agent is up when it answers a trivial exec over easy-hypervisor's
+            # reverse-channel agent (there is no separate /healthz op in this transport).
+            code, out = await vm.exec_agent("true", timeout=8)
+            last_status, last = code, out
+            if code == 0:
                 say("  easyvm-agent is up")
                 return
         except Exception as e:  # noqa: BLE001 - not up yet is expected while the guest boots
@@ -320,16 +285,16 @@ async def build_and_boot(vm, work: pathlib.Path, *, daemon_url: str, tree: pathl
                          "-device", "virtio-blk-device,drive=target"]
     say("boot the guest (easyvm-agent starts from the tree's unit)")
     await vm.launch(disk=disk, args=full, overlay=False, timeout_sec=seedboot.BOOT_BUDGET)
-    await _wait_agent(daemon_url, console=work / "console.log")
+    await _wait_agent(vm, console=work / "console.log")
 
     steps = steps if steps is not None else bootstrap_steps(distro, spec)
     for i, line in enumerate(steps, 1):
         say("bootstrap %d/%d" % (i, len(steps)))
-        await _agent_exec(daemon_url, line)
+        await _agent_exec(vm, line)
 
     # A CLEAN POWEROFF THROUGH THE AGENT (it replies first, then halts), so the fs is not left dirty.
     try:
-        _daemon_agent(daemon_url, "/shutdown", body={}, timeout=20)
+        await vm.agent("/shutdown", timeout=20)
     except Exception:  # noqa: BLE001 - the guest may already be gone
         pass
     await asyncio.sleep(5)
