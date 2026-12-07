@@ -232,10 +232,15 @@ class Hypervisor:
             if self._proc and self._proc.poll() is not None:
                 tail = ""
                 try:
-                    tail = (self.work / "serve.log").read_text(errors="replace")[-1500:]
+                    tail = (self.work / "serve.log").read_text(errors="replace")[-4000:]
                 except Exception:
                     pass
-                raise SystemExit("easy-hypervisor serve exited early (see %s):\n%s" % (self.work / "serve.log", tail))
+                try:
+                    toml = (self.work / "machine.toml").read_text(errors="replace")
+                except Exception:
+                    toml = "(no machine.toml)"
+                raise SystemExit("easy-hypervisor serve exited early (see %s):\n%s\n--- machine.toml ---\n%s"
+                                 % (self.work / "serve.log", tail, toml))
             try:
                 with urllib.request.urlopen(self.base + "/api/state", timeout=3) as r:
                     last = json.loads(r.read() or b"{}")
