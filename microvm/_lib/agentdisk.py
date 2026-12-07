@@ -83,7 +83,11 @@ def _tar_tree(tree: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
         if ptr.is_symlink():
             continue
         ptr.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["tar", "-cf", str(dest), "--numeric-owner", "--owner=0", "--group=0",
+    # the assembled tree holds root-owned/setuid files (e.g. alpine's /bin/bbsuid); on a non-root
+    # runner plain tar hits Permission denied. `sudo tar` reads them (GitHub runners allow passwordless
+    # sudo). Only prepend sudo when not already root.
+    prefix = [] if os.geteuid() == 0 else ["sudo"]
+    subprocess.run(prefix + ["tar", "-cf", str(dest), "--numeric-owner", "--owner=0", "--group=0",
                     "--exclude=./dev/*", "--exclude=./proc/*", "--exclude=./sys/*",
                     "-C", str(tree), "."], check=True)
     say("tar: %s (%.0f MiB)" % (dest.name, dest.stat().st_size / 1048576))
