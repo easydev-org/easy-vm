@@ -13,6 +13,10 @@ on:
           <task-name> (e.g. arch-i3-prepare) | comma-separated
         required: false
         default: all
+      relay:
+        description: "wss://relay/ws for external mode; empty = quick tunnel"
+        required: false
+        default: '' 
   schedule:
     - cron: '0 6 * * *'          # nightly: the full matrix of guests
 
@@ -29,4 +33,5 @@ jobs:
       path: .
       entry: ci.py
       targets: ${{ github.event.inputs.targets || 'all' }}
+      relay: ${{ github.event.inputs.relay || '' }}
     secrets: inherit
