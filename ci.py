@@ -52,8 +52,9 @@ def build_plan() -> Plan:
     plan.preset("microvm.minimal", [t for d in minimal for t in _tasks_of(d)])
 
     # Linux NON-desktop distros only: the plain OS minimals - NOT arch desktops, NOT BSD, NOT unikernels.
-    linux_nodesktop = ["alpine-minimal", "debian-minimal", "fedora-minimal", "nixos-minimal",
-                       "opensuse-minimal", "ubuntu-minimal", "void-minimal", "void-musl-minimal"]
+    linux_nodesktop = ["alpine-minimal", "arch-minimal", "debian-minimal", "fedora-minimal",
+                       "nixos-minimal", "opensuse-minimal", "ubuntu-minimal", "void-minimal",
+                       "void-musl-minimal"]
     plan.preset("microvm.linux-nodesktop", [t for d in linux_nodesktop if d in distros()
                                             for t in _tasks_of(d)])
     plan.preset("microvm.arch", [t for d in arch for t in _tasks_of(d)])
