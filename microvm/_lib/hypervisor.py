@@ -200,7 +200,7 @@ class Hypervisor:
                  agent_listen: str | None = None):
         self.base = daemon_url.rstrip("/")
         self.easyemu = binary  # the easy-hypervisor executable (VMM + serve in one binary)
-        self.work = pathlib.Path(work)
+        self.work = pathlib.Path(work).resolve()  # ABSOLUTE: easy-hypervisor resolves relative paths against work_dir, so a relative kernel/disk would be double-prefixed (evm/run/evm/...)
         self.work.mkdir(parents=True, exist_ok=True)
         self.agent_listen = agent_listen or ("%s:%d" % (BRIDGE_IP, AGENT_PORT))
         self._proc: subprocess.Popen | None = None
