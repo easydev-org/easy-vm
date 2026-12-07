@@ -50,6 +50,8 @@ def build_plan() -> Plan:
     plan.preset("microvm.bsd", [t for d in bsd for t in _tasks_of(d)])
     plan.preset("microvm.tiny", [t for d in tiny for t in _tasks_of(d)])
 
+    plan.preset("hello", ["hello-publish"])
+
     # each individual guest is also a preset: microvm.<distro> = that guest's two Tasks
     for d in distros():
         plan.preset(f"microvm.{d}", _tasks_of(d))

@@ -55,12 +55,63 @@ def pull(tag: str, out: str, tok: str) -> None:
 
 
 
+def _push_token(repo: str, pull_token: str) -> str:
+    """A registry token that may push to `repo` (the GHCR token endpoint exchanges the GitHub token)."""
+    scope = urllib.parse.quote("repository:%s:pull,push" % repo)
+    return json.loads(_get(REG + "/token?scope=" + scope,
+                           {"Authorization": "Bearer " + pull_token}))["token"]
+
+
 def push_file(tag: str, path: str, *, repo: str, token: str) -> None:
-    """Publish one local file to its ghcr tag, using the easyvm client's OCI Registry (the same code the
-    old prepare.py called). Re-pushing an unchanged file costs nothing (the digest already exists)."""
-    from easyvm.oci import Registry  # provided by the easyvm-client image
-    reg = Registry("ghcr.io", repo, token=token)
-    reg.push(tag, path)
+    """Publish one local file to its ghcr tag via the OCI Distribution API - PURE STDLIB, no easyvm
+    client, no oras. One layer (the file) + a tiny config; a re-push of an unchanged file is deduped by
+    the registry (the blob already exists). Works for any OCI registry (ghcr.io, docker.io, ...)."""
+    import hashlib
+    auth = {"Authorization": "Bearer " + _push_token(repo, token)}
+    data = open(path, "rb").read()
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    size = len(data)
+
+    def _req(method, url, body=None, headers=None):
+        h = dict(auth)
+        if headers:
+            h.update(headers)
+        req = urllib.request.Request(url, data=body, method=method, headers=h)
+        return urllib.request.urlopen(req, timeout=600)
+
+    # 1) blob upload: POST a session, then PUT the bytes at the returned Location (monolithic).
+    with _req("POST", f"{REG}/v2/{repo}/blobs/uploads/", body=b"") as r:
+        location = r.headers["Location"]
+    sep = "&" if "?" in location else "?"
+    with _req("PUT", f"{location}{sep}digest={urllib.parse.quote(digest)}", body=data,
+              headers={"Content-Type": "application/octet-stream"}) as r:
+        r.read()
+
+    # 2) config blob (empty JSON) + manifest that references the config and the file layer.
+    cfg = b"{}"
+    cfg_digest = "sha256:" + hashlib.sha256(cfg).hexdigest()
+    with _req("POST", f"{REG}/v2/{repo}/blobs/uploads/", body=b"") as r:
+        cloc = r.headers["Location"]
+    csep = "&" if "?" in cloc else "?"
+    with _req("PUT", f"{cloc}{csep}digest={urllib.parse.quote(cfg_digest)}", body=cfg,
+              headers={"Content-Type": "application/octet-stream"}) as r:
+        r.read()
+
+    import os as _os
+    manifest = {
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {"mediaType": "application/vnd.oci.empty.v1+json",
+                   "digest": cfg_digest, "size": len(cfg)},
+        "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                    "digest": digest, "size": size,
+                    "annotations": {"org.opencontainers.image.title": _os.path.basename(path)}}],
+    }
+    mbody = json.dumps(manifest).encode()
+    with _req("PUT", f"{REG}/v2/{repo}/manifests/{tag}", body=mbody,
+              headers={"Content-Type": "application/vnd.oci.image.manifest.v1+json"}) as r:
+        r.read()
+    print("pushed %s -> %s (%d bytes)" % (path, tag, size), flush=True)
 
 
 def walk_filename(tag: str) -> str:
