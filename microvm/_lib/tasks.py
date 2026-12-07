@@ -55,6 +55,7 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
         "import asyncio, os, subprocess, sys, traceback\n"
         "from pathlib import Path\n"
         "print('BUILD: cwd', os.getcwd(), flush=True)\n"
+        "sys.path.insert(0, os.getcwd())  # kind=python runs a temp file; add the workspace for `import microvm`\n"
         "subprocess.run(['sudo','chmod','666','/dev/kvm'], check=False)\n"
         "# 1) the deprecated daemon is gone: builder uses our Hypervisor (via _lib/vm.py); install the\n"
         "#    easyvm-client *tools* (rootfs/oci helpers) and easy-hypervisor (the VMM).\n"
@@ -80,8 +81,12 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
         "from gharunner import Orchestrator  # not used; kernel pulled via SDK oci below\n"
         "import subprocess as sp\n"
         f"repo=os.environ['GITHUB_REPOSITORY']\n"
-        "sp.run([sys.executable,'-m','gharunner.oci','pull',f'ghcr.io/{repo}:microvm-bzImage',str(work),\n"
-        "        '--password',os.environ.get('GITHUB_TOKEN','')],check=False)\n"
+        "kref=f'ghcr.io/{repo}:microvm-bzImage'\n"
+        "r=sp.run([sys.executable,'-m','gharunner.oci','pull',kref,str(work),\n"
+        "        '--password',os.environ.get('GITHUB_TOKEN','')])\n"
+        "if r.returncode!=0:\n"
+        "    sp.run([sys.executable,'-m','gharunner.oci','pull','ghcr.io/easydev-org/easyvm-microvm:microvm-bzImage',\n"
+        "            str(work),'--password',os.environ.get('GITHUB_TOKEN','')],check=True)\n"
         "# 3) run the guest's build()\n"
         f"print('BUILD: importing {mod}', flush=True)\n"
         f"from {mod} import build\n"
@@ -109,15 +114,19 @@ def smoke_task(distro: str, outputs, smoke: dict, *, os_name: str = "ubuntu-late
     repo = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
     mod = _modname(distro)
 
-    pull_tags = [t for t, _ in outputs]
-    if any("microvm-bzImage" in str(a) for a in smoke.get("args", [])) and "microvm-bzImage" not in pull_tags:
-        pull_tags.append("microvm-bzImage")
+    # (tag, full ref). Outputs come from THIS repo; the shared kernel currently lives in the legacy
+    # repo (easy-vm has no kernel tag yet), so it is pulled from there until we publish one here.
+    KERNEL_REPO = "easydev-org/easyvm-microvm"
+    want = [(t, f"ghcr.io/{repo}:{t}") for t, _ in outputs]
+    if any("microvm-bzImage" in str(a) for a in smoke.get("args", [])) and not any(t == "microvm-bzImage" for t, _ in want):
+        want.append(("microvm-bzImage", f"ghcr.io/{KERNEL_REPO}:microvm-bzImage"))
     pulls = [Job(f"pull-{tag}", kind="file", action="get",
-                 src=f"ghcr.io/{repo}:{tag}", dst="evm", token_env="GITHUB_TOKEN")
-             for tag in pull_tags]
+                 src=ref, dst="evm", token_env="GITHUB_TOKEN")
+             for tag, ref in want]
     toolchain = toolchain_job(needs=tuple(j.name for j in pulls))
     boot_code = (
-        "import asyncio, pathlib, subprocess\n"
+        "import asyncio, os, pathlib, subprocess, sys\n"
+        "sys.path.insert(0, os.getcwd())\n"
         f"from {mod} import SMOKE\n"
         "from microvm._lib.hypervisor import run_smoke\n"
         "work = pathlib.Path('evm'); work.mkdir(parents=True, exist_ok=True)\n"
