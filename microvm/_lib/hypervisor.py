@@ -311,6 +311,11 @@ class Hypervisor:
                 "--listen", self.base.replace("http://", "")]
         if self._net:
             argv += ["--agent-listen", self.agent_listen]
+        # Cloud Hypervisor opens /dev/kvm as the serve child; on a runner /dev/kvm is root:kvm 660, and
+        # a non-root serve hits CreateVm EACCES. Run serve as root (sudo -E keeps env) so the CH child
+        # can open kvm. Windows has no sudo; run directly there.
+        if os.geteuid() != 0 and shutil.which("sudo"):
+            argv = ["sudo", "-E"] + argv
         self._proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
         self._proc._log = log  # keep the handle
         return self._wait_up_sync(time.monotonic() + timeout)
@@ -326,6 +331,8 @@ class Hypervisor:
                 self._proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
+                if os.geteuid() != 0 and shutil.which("sudo"):
+                    subprocess.run(["sudo", "pkill", "-9", "-f", "easy-hypervisor"], check=False)
         if getattr(self._proc, "_log", None):
             try: self._proc._log.close()
             except Exception: pass
