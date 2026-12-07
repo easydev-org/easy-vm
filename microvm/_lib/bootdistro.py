@@ -498,7 +498,7 @@ async def build(work: pathlib.Path, distro: str) -> None:
             "-kernel", kernel.name,
             "-append", "console=ttyS0 root=/dev/vda rw rootfstype=ext4",
         ],
-        fs="ext4", size_gib=128, boot_marker="Linux version")
+        fs="ext4-alpine", size_gib=128, boot_marker="Linux version")
 
     # PUBLISH THE SPARSE RAW AS A ZSTD STREAM: `push` sends the APPARENT size, so a 128 GiB sparse disk
     # must be compressed; `oci.pull` unfolds a `.zst` back into the sparse disk.
