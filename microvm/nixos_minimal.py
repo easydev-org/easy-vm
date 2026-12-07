@@ -42,7 +42,7 @@ async def build(work: pathlib.Path) -> None:
         subprocess.run(["sudo", "-n", "chown", "nix:nix", "/nix"], check=False)
         subprocess.run(["curl", "-L", "https://nixos.org/nix/install", "-o", "/tmp/install-nix.sh"], check=True)
         subprocess.run(["chmod", "+x", "/tmp/install-nix.sh"], check=True)
-        subprocess.run(["su", "nix", "-c", "sh /tmp/install-nix.sh --no-daemon --yes"], check=True)
+        subprocess.run(["sudo", "-n", "su", "-", "nix", "-c", "sh /tmp/install-nix.sh --no-daemon --yes"], check=True)
         # nix install wired to /nix + /usr/local/bin; root owns /nix afterwards
         subprocess.run(["sudo", "-n", "chown", "-R", "root:root", "/nix"], check=False)
         subprocess.run(["sudo", "-n", "mkdir", "-p", "/etc/nix"], check=False)
@@ -53,6 +53,8 @@ async def build(work: pathlib.Path) -> None:
                             capture_output=True, text=True).stdout.strip()
         if nb:
             subprocess.run(["sudo", "-n", "ln", "-sf", nb, "/usr/local/bin/nix"], check=False)
+        # the build runs as this (non-root) user; let it read/write the store the installer made as nix
+        subprocess.run(["sudo", "-n", "chmod", "-R", "a+rwX", "/nix"], check=False)
     from vm import run_builder
     builder = importlib.import_module(BUILD_SCRIPT)
     await run_builder(builder, _p.Path(work), BUILD_PARAM, BUILD_VALUE)

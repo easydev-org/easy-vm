@@ -102,8 +102,10 @@ def write_files(tree: pathlib.Path, desktop: str) -> None:
         tz.unlink()
     tz.symlink_to("/usr/share/zoneinfo/UTC")
     put(tree / "etc/locale.conf", "LANG=en_US.UTF-8\n")
-    # DNS, so the guest resolves the bridge even if DHCP does not hand one over
-    put(tree / "etc/resolv.conf", "nameserver %s\nnameserver 1.1.1.1\n" % BRIDGE)
+    # DNS: a PUBLIC resolver FIRST. The bridge (172.30.0.1) is the tap gateway, NOT a DNS server
+    # (our host dnsmasq is DHCP-only, port=0), so naming it first made pacman hang on a 10s resolve
+    # timeout x3 and fail. The guest has NAT out, so 1.1.1.1 resolves the mirrors directly.
+    put(tree / "etc/resolv.conf", "nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
     # SSHD: password auth, root allowed, and the include above any Match block
     sshd = tree / "etc/ssh/sshd_config.d"
     sshd.mkdir(parents=True, exist_ok=True)
