@@ -393,48 +393,68 @@ from gharunner.plan import Task, Job  # noqa: E402
 
 
 def SMOKE_TASK(distro: str, build, outputs, smoke: dict) -> list[Task]:
+    """The two Tasks for a guest: prepare (build + publish) then smoke.
+
+    Publishing uses the SDK's declarative `kind=file, action=put` job (which runs `python -m gharunner.oci`
+    on the child - the same OCI client the whole SDK uses), NOT a private push. The child already has the
+    SDK on PYTHONPATH from creation (console-child.yml). Paths are relative to the child workspace.
+    """
     mod = "microvm." + distro.replace("-", "_")
     tags = [t for t, _ in outputs]
-    files = [f for _, f in outputs]
+    repo = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
 
-    # ---- prepare: build the rootfs and publish each file to its ghcr tag ----
-    prepare_code = f'''
-import asyncio, os
-from pathlib import Path
-from {mod} import build, OUTPUTS
-from microvm._lib.oci import push_file
-work = Path(os.environ["EASYVM_WORK"])
-asyncio.run(build(work))
-for tag, f in OUTPUTS:
-    push_file(tag, str(work / f), repo=os.environ["GITHUB_REPOSITORY"], token=os.environ["GITHUB_TOKEN"])
-    print("published", tag)
-'''
-    prepare = Task(f"{distro}-prepare", os="ubuntu-latest", needs_caps=("python",),
-                   jobs=(Job("build", kind="python", code=prepare_code, timeout=3600),
-                         ),)
+    build_code = (
+        "import asyncio\n"
+        "from pathlib import Path\n"
+        f"from {mod} import build\n"
+        "work = Path('evm'); work.mkdir(parents=True, exist_ok=True)\n"
+        "asyncio.run(build(work))\n"
+        "print('built into', work)\n"
+    )
+    jobs = [Job("build", kind="python", code=build_code, timeout=3600)]
+    for tag, f in outputs:
+        jobs.append(Job(f"publish-{tag}", kind="file", action="put",
+                        src=f"evm/{f}", dst=f"ghcr.io/{repo}:{tag}",
+                        token_env="GITHUB_TOKEN", needs=("build",)))
+    prepare = Task(f"{distro}-prepare", os="ubuntu-latest", needs_caps=("python",), jobs=tuple(jobs))
 
-    # ---- smoke: pull the tags, boot with easy-hypervisor, assert, stop ----
-    smoke_code = f'''
-import asyncio, os, pathlib
-from {mod} import SMOKE
-from microvm._lib.hypervisor import Hypervisor, run_smoke
-work = pathlib.Path(os.environ["EASYVM_WORK"]); work.mkdir(parents=True, exist_ok=True)
-asyncio.run(run_smoke(work, SMOKE, binary=os.environ["EASY_HYPERVISOR"], tags={tags!r}))
-'''
+    smoke_code = (
+        "import asyncio, pathlib\n"
+        f"from {mod} import SMOKE\n"
+        "from microvm._lib.hypervisor import run_smoke\n"
+        "work = pathlib.Path('evm'); work.mkdir(parents=True, exist_ok=True)\n"
+        f"asyncio.run(run_smoke(work, SMOKE, binary='/usr/local/bin/easy-hypervisor', tags={tags!r}))\n"
+    )
     smoke_t = Task(f"{distro}-smoke", os="ubuntu-latest", needs=(f"{distro}-prepare",),
-                   needs_caps=("kvm", "docker"),
-                   jobs=(Job("boot", kind="python", code=smoke_code, timeout=2700,
-                             setup="python3 -m pip install --quiet httpx"),))
+                   needs_caps=("kvm",),
+                   jobs=(Job("boot", kind="python", code=smoke_code, timeout=2700),))
     return [prepare, smoke_t]
 
 
 async def run_smoke(work, smoke: dict, *, binary: str, tags: list[str]) -> None:
     """Pull `tags` into `work`, boot with easy-hypervisor using `smoke['args']`, assert on
-    `smoke['waits']`, optionally exec an agent command / screenshot, then stop."""
+    `smoke['waits']`, optionally exec an agent command / screenshot, then stop.
+
+    Pulling is done by the gharunner SDK's OCI client (`python -m gharunner.oci`) - we do NOT
+    reimplement registry transport here. What IS ours: mapping a bare tag to a full ghcr ref and
+    decompressing the `.zst` layer back to the disk the guest boots (guest-specific, not transport)."""
     import asyncio as _a
-    from . import oci
+    import subprocess
+    import sys
+
+    repo = os.environ["GITHUB_REPOSITORY"]
+    tok = os.environ.get("GITHUB_TOKEN", "")
     for tag in tags:
-        oci.pull(tag, str(work / oci.walk_filename(tag)), tok=os.environ.get("GITHUB_TOKEN", ""))
+        ref = tag if "/" in tag.split(":")[0] and tag.startswith("ghcr.io/") else f"ghcr.io/{repo}:{tag}"
+        r = subprocess.run([sys.executable, "-m", "gharunner.oci", "pull", ref, str(work),
+                            "--password", tok], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SystemExit("pull %s failed: %s" % (ref, (r.stderr or r.stdout)[-400:]))
+    # the SDK writes each file under its title (basename, e.g. alpine.raw.zst); unfold .zst -> .raw
+    for zst in pathlib.Path(work).glob("*.zst"):
+        raw = zst.with_suffix("")  # foo.raw.zst -> foo.raw
+        subprocess.run(["zstd", "-d", "--sparse", "-f", str(zst), "-o", str(raw)], check=True)
+
     vm = Hypervisor("http://127.0.0.1:18080", binary=binary, work=str(work))
     await vm.launch(smoke.get("disk") or "", list(smoke["args"]))
     try:

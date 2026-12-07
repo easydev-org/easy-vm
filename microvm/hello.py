@@ -1,42 +1,43 @@
 """Guest: hello — a ZERO-EXTERNAL-DEPENDENCY leg.
 
-It exists to prove the pipeline end to end without any of the heavy dependencies: no easyvm client, no
-easy-hypervisor, no rootfs builder, no chroot. Its one job writes a small text file and publishes it to
-a ghcr tag with the pure-stdlib OCI client (`microvm._lib.oci.push_file`). If this artifact appears in
-the registry, dispatch + prepare + publish all work with nothing but Python's standard library.
+Proves dispatch -> build -> publish with nothing but the gharunner SDK's declarative Jobs: no easyvm
+client, no easy-hypervisor, no rootfs builder. It writes a small file (kind=python) and publishes it to
+a ghcr tag with the SDK's own OCI job (kind=file, action=put) - the same `gharunner.oci` client used
+everywhere, not a private reimplementation. Paths are RELATIVE to the child's workspace (the agent's
+cwd); the token comes from the runner's GITHUB_TOKEN via the Job's token_env.
 """
 from __future__ import annotations
 
 import asyncio
+import os
 import pathlib
 
 DISTRO = "hello"
-OUTPUTS = [("rootfs-hello-artifact", "hello.txt")]
+OCI_TAG = "rootfs-hello-artifact"
 
 
 async def build(work: pathlib.Path) -> None:
-    """Write a tiny artifact. No builder, no VM - just bytes on disk."""
     work = pathlib.Path(work)
     (work / "hello.txt").write_text(
         "hello from easy-vm\n"
-        "this artifact was produced and published with ZERO external dependencies\n"
-        "no easyvm client, no easy-hypervisor, no rootfs builder\n"
-    )
+        "produced and published with ZERO external dependencies\n"
+        "via the gharunner SDK's declarative file/oci job\n")
 
 
 def tasks():
     from gharunner.plan import Task, Job
-    # ONE task, no deps: publish the file to ghcr with pure-stdlib OCI.
-    code = (
-        "import asyncio, os\n"
+    write = Job("write", kind="python", code=(
+        "import asyncio\n"
         "from pathlib import Path\n"
-        "from microvm.hello import build, OUTPUTS\n"
-        "from microvm._lib.oci import push_file\n"
-        "work = Path(os.environ['EASYVM_WORK']); work.mkdir(parents=True, exist_ok=True)\n"
+        "from microvm.hello import build\n"
+        "work = Path('evm'); work.mkdir(parents=True, exist_ok=True)\n"
         "asyncio.run(build(work))\n"
-        "for tag, f in OUTPUTS:\n"
-        "    push_file(tag, str(work / f), repo=os.environ['GITHUB_REPOSITORY'], token=os.environ['GITHUB_TOKEN'])\n"
-        "    print('published', tag)\n"
-    )
+        "print('wrote', work / 'hello.txt')\n"))
+    # dst resolves the repo on the ORCHESTRATOR (this Python runs there) and is a fixed string on the child
+    repo = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
+    publish = Job("publish", kind="file", action="put",
+                  src="evm/hello.txt",
+                  dst=f"ghcr.io/{repo}:{OCI_TAG}",
+                  token_env="GITHUB_TOKEN", needs=("write",))
     return [Task("hello-publish", os="ubuntu-latest", needs_caps=("python",),
-                 jobs=(Job("publish", kind="python", code=code, timeout=300),))]
+                 jobs=(write, publish))]
