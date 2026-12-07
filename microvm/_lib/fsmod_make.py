@@ -82,14 +82,17 @@ def main() -> int:
                 chunk = f.read(CHUNK)
                 if not chunk:
                     break
-                part = "/tmp/evm-tree.part%05d" % i
+                # write INTO THE TARGET (mounted at /mnt, 128 GiB) - the appliance's /tmp is tiny and
+                # ran out ("no space left on device"). Keep temp files under /mnt/.evm-tmp, extract
+                # into /mnt, then remove them, so nothing extra ships in the guest's root.
+                part = "/mnt/.evm-tmp.part%05d" % i
                 ed.agent.write(part, chunk)
                 parts.append(part)
                 total += len(chunk)
                 i += 1
         print("fsmod_make: pushed %d chunk(s), %d MiB total" % (len(parts), total >> 20))
-        code, log = ed.run("cat /tmp/evm-tree.part* > /tmp/easyvm-tree.tar && rm -f /tmp/evm-tree.part* "
-                           "&& tar -xf /tmp/easyvm-tree.tar -C /mnt")
+        code, log = ed.run("cat /mnt/.evm-tmp.part* > /mnt/.evm-tree.tar && rm -f /mnt/.evm-tmp.part* "
+                           "&& tar -xf /mnt/.evm-tree.tar -C /mnt && rm -f /mnt/.evm-tree.tar")
         if code != 0:
             raise SystemExit("fsmod_make: tar -xf into /mnt failed (%d): %s" % (code, log[-2000:]))
         ed.umount()
