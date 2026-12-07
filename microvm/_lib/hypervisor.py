@@ -239,8 +239,13 @@ class Hypervisor:
                     toml = (self.work / "machine.toml").read_text(errors="replace")
                 except Exception:
                     toml = "(no machine.toml)"
-                raise SystemExit("easy-hypervisor serve exited early (see %s):\n%s\n--- machine.toml ---\n%s"
-                                 % (self.work / "serve.log", tail, toml))
+                hv = ""
+                try:
+                    hv = pathlib.Path("/tmp/easy-hypervisor-hypervisor.log").read_text(errors="replace")[-4000:]
+                except Exception as e:
+                    hv = "(no /tmp/easy-hypervisor-hypervisor.log: %s)" % e
+                raise SystemExit("easy-hypervisor serve exited early (see %s):\n%s\n--- machine.toml ---\n%s\n--- /tmp/easy-hypervisor-hypervisor.log ---\n%s"
+                                 % (self.work / "serve.log", tail, toml, hv))
             try:
                 with urllib.request.urlopen(self.base + "/api/state", timeout=3) as r:
                     last = json.loads(r.read() or b"{}")
@@ -249,7 +254,17 @@ class Hypervisor:
             except Exception:
                 pass
             time.sleep(0.5)
-        raise SystemExit("easy-hypervisor serve never reached a running state: %r" % last)
+        hv = ""
+        try:
+            hv = pathlib.Path("/tmp/easy-hypervisor-hypervisor.log").read_text(errors="replace")[-4000:]
+        except Exception as e:
+            hv = "(no hypervisor log: %s)" % e
+        toml = ""
+        try:
+            toml = (self.work / "machine.toml").read_text(errors="replace")
+        except Exception:
+            pass
+        raise SystemExit("easy-hypervisor serve never reached a running state (state=%r)\n--- machine.toml ---\n%s\n--- /tmp/easy-hypervisor-hypervisor.log ---\n%s" % (last, toml, hv))
 
     def _start_sync(self, args: list[str], disk: str, timeout: float) -> dict:
         f = parse_qemu_argv(args)
