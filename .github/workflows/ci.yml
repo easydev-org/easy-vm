@@ -1,0 +1,26 @@
+name: ci
+
+# THE only workflow. It writes no runners: it hands this repo's `ci.py` folder to the gha-runner
+# reusable workflow, which spins the orchestrator and drives the Plan. Every guest and every Task lives
+# in Python (microvm/*.py + ci.py); the workflow only says WHICH preset/task to run this time.
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: >-
+          what to run: all | microvm.minimal | microvm.arch | microvm.bsd | microvm.<distro> |
+          <task-name> (e.g. arch-i3-prepare) | comma-separated
+        required: false
+        default: all
+  schedule:
+    - cron: '0 6 * * *'          # nightly: the full matrix of guests
+
+jobs:
+  ci:
+    uses: easydev-org/gha-runner/.github/workflows/orchestrate.yml@main
+    with:
+      path: .
+      entry: ci.py
+      targets: ${{ github.event.inputs.targets || 'all' }}
+    secrets: inherit
