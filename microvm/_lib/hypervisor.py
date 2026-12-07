@@ -412,17 +412,18 @@ def toolchain_job(name: str = "toolchain", needs: tuple[str, ...] = ()) -> Job:
         "easy-hypervisor --version"))
 
 
-def SMOKE_TASK(distro: str, build, outputs, smoke: dict) -> list[Task]:
-    """The two Tasks for a guest: prepare (build + publish) then smoke (pull + toolchain + boot).
+def _modname(distro: str) -> str:
+    return "microvm." + distro.replace("-", "_")
 
-    Publish and pull BOTH use the SDK's declarative `kind=file` jobs (action=put/get), which run
-    `python -m gharunner.oci` on the child - the same OCI client the whole SDK uses. No private registry
-    code. Paths are relative to the child workspace.
-    """
-    mod = "microvm." + distro.replace("-", "_")
+
+def prepare_task(distro: str, build, outputs) -> Task:
+    """PREPARE: build the guest (call its build()) then publish each OUTPUT to its ghcr tag.
+
+    Publishing is the SDK's declarative `kind=file, action=put` job (runs `python -m gharunner.oci` on
+    the child - the same OCI client the whole SDK uses), NOT a private push. Paths are relative to the
+    child workspace."""
     repo = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
-
-    # ---- prepare: build (python), then publish each OUTPUT with the SDK file job (put) ----
+    mod = _modname(distro)
     build_code = (
         "import asyncio\n"
         "from pathlib import Path\n"
@@ -431,22 +432,29 @@ def SMOKE_TASK(distro: str, build, outputs, smoke: dict) -> list[Task]:
         "asyncio.run(build(work))\n"
         "print('built into', work)\n"
     )
-    pjobs = [Job("build", kind="python", code=build_code, timeout=3600)]
+    jobs = [Job("build", kind="python", code=build_code, timeout=3600)]
     for tag, f in outputs:
-        pjobs.append(Job(f"publish-{tag}", kind="file", action="put",
+        jobs.append(Job(f"publish-{tag}", kind="file", action="put",
                         src=f"evm/{f}", dst=f"ghcr.io/{repo}:{tag}",
                         token_env="GITHUB_TOKEN", needs=("build",)))
-    prepare = Task(f"{distro}-prepare", os="ubuntu-latest", needs_caps=("python",), jobs=tuple(pjobs))
+    return Task(f"{distro}-prepare", os="ubuntu-latest", needs_caps=("python",), jobs=tuple(jobs))
 
-    # ---- smoke: pull (SDK file get) -> toolchain (easy-hypervisor + zstd/ip) -> boot+assert ----
+
+def smoke_task(distro: str, outputs, smoke: dict) -> Task:
+    """SMOKE: pull the published tags (SDK file get) -> install the toolchain -> boot + assert.
+
+    Pull is the SDK's `kind=file, action=get` job (same `gharunner.oci` client); the toolchain is the
+    shared `toolchain_job()`; boot unfolds any `.zst` and runs `run_smoke()` (easy-hypervisor)."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
+    mod = _modname(distro)
+
     pull_tags = [t for t, _ in outputs]
     if any("microvm-bzImage" in str(a) for a in smoke.get("args", [])) and "microvm-bzImage" not in pull_tags:
         pull_tags.append("microvm-bzImage")
-    sjobs = []
-    for tag in pull_tags:
-        sjobs.append(Job(f"pull-{tag}", kind="file", action="get",
-                         src=f"ghcr.io/{repo}:{tag}", dst="evm", token_env="GITHUB_TOKEN"))
-    toolchain = toolchain_job(needs=tuple(j.name for j in sjobs))
+    pulls = [Job(f"pull-{tag}", kind="file", action="get",
+                 src=f"ghcr.io/{repo}:{tag}", dst="evm", token_env="GITHUB_TOKEN")
+             for tag in pull_tags]
+    toolchain = toolchain_job(needs=tuple(j.name for j in pulls))
     boot_code = (
         "import asyncio, pathlib, subprocess\n"
         f"from {mod} import SMOKE\n"
@@ -458,9 +466,13 @@ def SMOKE_TASK(distro: str, build, outputs, smoke: dict) -> list[Task]:
         "asyncio.run(run_smoke(work, SMOKE, binary='/usr/local/bin/easy-hypervisor'))\n"
     )
     boot = Job("boot", kind="python", code=boot_code, timeout=2700, needs=("toolchain",))
-    smoke_t = Task(f"{distro}-smoke", os="ubuntu-latest", needs=(f"{distro}-prepare",),
-                   needs_caps=("kvm",), jobs=tuple(sjobs) + (toolchain, boot))
-    return [prepare, smoke_t]
+    return Task(f"{distro}-smoke", os="ubuntu-latest", needs=(f"{distro}-prepare",),
+                needs_caps=("kvm",), jobs=tuple(pulls) + (toolchain, boot))
+
+
+def guest_tasks(distro: str, build, outputs, smoke: dict) -> list[Task]:
+    """The full flow for one guest: [prepare_task, smoke_task]. Guests call only this."""
+    return [prepare_task(distro, build, outputs), smoke_task(distro, outputs, smoke)]
 
 
 async def run_smoke(work, smoke: dict, *, binary: str) -> None:

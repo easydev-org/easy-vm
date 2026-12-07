@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import pathlib
 
-from ._lib.hypervisor import SMOKE_TASK  # shared smoke-task factory
+from ._lib.hypervisor import guest_tasks
 
 DISTRO = "wamr-minimal"
 BUILD_SCRIPT = "wamr"
@@ -45,4 +45,4 @@ async def build(work: pathlib.Path) -> None:
         await r
 
 def tasks():
-    return SMOKE_TASK(DISTRO, build, OUTPUTS, SMOKE)
+    return guest_tasks(DISTRO, build, OUTPUTS, SMOKE)
