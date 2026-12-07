@@ -415,6 +415,10 @@ class Hypervisor:
                     return True
             except FileNotFoundError:
                 pass
+            except PermissionError:
+                # serve runs as root and creates console.log root-owned; relax it so this (non-root)
+                # reader can tail it live.
+                subprocess.run(["sudo", "-n", "chmod", "a+r", str(log)], capture_output=True)
             await asyncio.sleep(1.0)
         return False
 
