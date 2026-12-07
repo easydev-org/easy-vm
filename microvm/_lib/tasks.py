@@ -12,6 +12,7 @@ import os
 # No EASYEMU_* env, no easyemu_run: the smoke Job imports microvm._lib.hypervisor.Hypervisor directly.
 
 from gharunner.plan import Task, Job
+from gharunner import Workspace
 
 
 # The easy-hypervisor binary (VMM + serve in ONE) is fetched from that repo's newest successful build
@@ -48,7 +49,6 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
     Job self-provisions the runtime the builder needs: the easyvm-client tools (pip), easy-hypervisor
     (the VMM, replacing the deprecated daemon), and the shared kernel. Building needs docker + /dev/kvm.
     Publishing is the SDK's declarative `kind=file, action=put` (same OCI client as everywhere)."""
-    from gharunner import Workspace
     repo = os.environ.get("GITHUB_REPOSITORY", "owner/repo")
     mod = _modname(distro)
     # self-provisioning build script (runs on the child; cwd = workspace, microvm/ uploaded here)
