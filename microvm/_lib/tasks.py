@@ -168,8 +168,9 @@ def smoke_task(distro: str, outputs, smoke: dict, *, os_name: str = "ubuntu-late
         "asyncio.run(run_smoke(work, SMOKE, binary='/usr/local/bin/easy-hypervisor'))\n"
     )
     boot = Job("boot", kind="python", code=boot_code, timeout=2700, needs=("toolchain",))
+    ws = Workspace.from_dir(".", include=["microvm/*.py", "microvm/**/*.py"])
     return Task(f"{distro}-smoke", os=os_name, needs=(f"{distro}-prepare",),
-                needs_caps=("kvm",), jobs=tuple(pulls) + (toolchain, boot))
+                needs_caps=("kvm",), jobs=tuple(pulls) + (toolchain, boot), upload=ws)
 
 
 def guest_tasks(distro: str, build, outputs, smoke: dict, *, os_name: str = "ubuntu-latest") -> list[Task]:
