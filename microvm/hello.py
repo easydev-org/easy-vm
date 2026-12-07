@@ -28,5 +28,9 @@ def tasks():
                   src="evm/hello.txt",
                   dst=f"ghcr.io/{repo}:rootfs-hello-artifact",
                   token_env="GITHUB_TOKEN", needs=("write",))
+    # pull it BACK with the SDK's declarative file GET (proves the round trip through the SDK)
+    getback = Job("getback", kind="file", action="get",
+                  src=f"ghcr.io/{repo}:rootfs-hello-artifact", dst="evm-in",
+                  token_env="GITHUB_TOKEN", needs=("publish",))
     return [Task("hello-publish", os="ubuntu-latest", needs_caps=("python",),
-                 jobs=(write, publish))]
+                 jobs=(write, publish, getback))]
