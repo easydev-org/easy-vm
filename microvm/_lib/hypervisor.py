@@ -138,6 +138,12 @@ def toml_config(f: dict, *, work_dir: str, serial_log: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _SUDO() -> list[str]:
+    """ip/tuntap/dnsmasq need root (CAP_NET_ADMIN). The runner user has passwordless sudo; prefix only
+    these networking commands (not the whole process) so the environment is preserved."""
+    return [] if os.geteuid() == 0 else ["sudo", "-n"]
+
+
 def net_up(tap: str = TAP):
     """Host side: a bridge with 172.30.0.1/24 (the guest's baked gateway + agent target) and a TAP.
 
@@ -147,14 +153,14 @@ def net_up(tap: str = TAP):
     """
     for cmd in (["ip", "link", "del", BRIDGE],):
         subprocess.run(cmd, capture_output=True, check=False)
-    subprocess.run(["ip", "link", "add", "dev", BRIDGE, "type", "bridge"], check=False, capture_output=True)
-    subprocess.run(["ip", "link", "set", BRIDGE, "up"], check=True)
-    subprocess.run(["ip", "addr", "add", f"{BRIDGE_IP}/24", "dev", BRIDGE], check=False, capture_output=True)
-    subprocess.run(["ip", "link", "del", tap], capture_output=True, check=False)
-    subprocess.run(["ip", "tuntap", "add", "dev", tap, "mode", "tap", "user", str(os.getuid())],
+    subprocess.run(_SUDO()+["ip", "link", "add", "dev", BRIDGE, "type", "bridge"], check=False, capture_output=True)
+    subprocess.run(_SUDO()+["ip", "link", "set", BRIDGE, "up"], check=True)
+    subprocess.run(_SUDO()+["ip", "addr", "add", f"{BRIDGE_IP}/24", "dev", BRIDGE], check=False, capture_output=True)
+    subprocess.run(_SUDO()+["ip", "link", "del", tap], capture_output=True, check=False)
+    subprocess.run(_SUDO()+["ip", "tuntap", "add", "dev", tap, "mode", "tap", "user", str(os.getuid())],
                    check=True)
-    subprocess.run(["ip", "link", "set", tap, "master", BRIDGE], check=True)
-    subprocess.run(["ip", "link", "set", tap, "up"], check=True)
+    subprocess.run(_SUDO()+["ip", "link", "set", tap, "master", BRIDGE], check=True)
+    subprocess.run(_SUDO()+["ip", "link", "set", tap, "up"], check=True)
     # DHCP for guests that ask for it (NixOS). Best-effort: a guest with a static IP works without it.
     if shutil.which("dnsmasq"):
         conf = pathlib.Path("/tmp/ee-dnsmasq.conf")
@@ -162,7 +168,7 @@ def net_up(tap: str = TAP):
                         "dhcp-range=172.30.0.100,172.30.0.150,255.255.255.0,2h\n"
                         "dhcp-option=3,%s\ndhcp-option=6,%s\n" % (BRIDGE, BRIDGE_IP, BRIDGE_IP))
         net_down(bring_down_bridge=False)  # kill a stale dnsmasq only
-        pid = subprocess.run(["dnsmasq", "-C", str(conf), "--pid-file=/tmp/ee-dnsmasq.pid",
+        pid = subprocess.run(_SUDO()+["dnsmasq", "-C", str(conf), "--pid-file=/tmp/ee-dnsmasq.pid",
                               "--log-facility=/tmp/ee-dnsmasq.log"], capture_output=True)
         if pid.returncode == 0:
             print("hypervisor: dnsmasq DHCP on %s" % BRIDGE, flush=True)
@@ -172,13 +178,13 @@ def net_down(tap: str = TAP, bring_down_bridge: bool = True):
     try:
         p = pathlib.Path("/tmp/ee-dnsmasq.pid")
         if p.exists():
-            subprocess.run(["kill", p.read_text().strip()], capture_output=True)
+            subprocess.run(_SUDO()+["kill", p.read_text().strip()], capture_output=True)
             p.unlink()
     except Exception:
         pass
-    subprocess.run(["ip", "link", "del", tap], capture_output=True, check=False)
+    subprocess.run(_SUDO()+["ip", "link", "del", tap], capture_output=True, check=False)
     if bring_down_bridge:
-        subprocess.run(["ip", "link", "del", BRIDGE], capture_output=True, check=False)
+        subprocess.run(_SUDO()+["ip", "link", "del", BRIDGE], capture_output=True, check=False)
 
 
 class Hypervisor:
