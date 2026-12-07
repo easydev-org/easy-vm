@@ -20,14 +20,16 @@ EASY_HYPERVISOR_REPO = "easydev-org/easy-hypervisor"
 
 
 def toolchain_job(name: str = "toolchain", needs: tuple[str, ...] = ()) -> Job:
-    """A reusable Job that installs the smoke toolchain on a ubuntu child: zstd/ip/dnsmasq/curl/gh, then
-    downloads easy-hypervisor's newest build artifact to /usr/local/bin/easy-hypervisor. Every guest's
-    smoke Task includes this instead of inlining the same shell."""
-    return Job(name, kind="shell", needs=needs, timeout=900, shell=(
+    """A reusable Job that installs the smoke toolchain on a ubuntu child and fetches easy-hypervisor.
+    NOT sudo'd as a whole: `apt-get` uses sudo, but `gh` must run as the job user so it keeps GITHUB_TOKEN
+    (a sudo'd gh loses the token and `gh api` fails with exit 100)."""
+    tok = os.environ.get("GITHUB_TOKEN", "")
+    return Job(name, kind="shell", needs=needs, timeout=900, env={"GITHUB_TOKEN": tok,
+                                                                  "GH_TOKEN": tok}, shell=(
         "set -euo pipefail\n"
-        "sudo chmod 666 /dev/kvm 2>/dev/null || true\n"
+        "sudo -n chmod 666 /dev/kvm 2>/dev/null || true\n"
         "need=''; for c in zstd ip dnsmasq curl gh; do command -v $c >/dev/null 2>&1 || need=\"$need $c\"; done\n"
-        "[ -z \"$need\" ] || (apt-get -qq update && apt-get -y -qq install --no-install-recommends $need >/dev/null)\n"
+        "[ -z \"$need\" ] || (sudo -n apt-get -qq update && sudo -n apt-get -y -qq install --no-install-recommends $need >/dev/null)\n"
         f"run=$(gh api 'repos/{EASY_HYPERVISOR_REPO}/actions/runs?per_page=20' "
         "--jq '[.workflow_runs[]|select(.name==\"build\" and .conclusion==\"success\")][0].id')\n"
         f"gh run download \"$run\" -R {EASY_HYPERVISOR_REPO} -D /tmp/eh\n"
