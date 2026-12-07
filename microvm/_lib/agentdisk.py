@@ -106,15 +106,12 @@ def _make_disk(work: pathlib.Path, tree_tar: pathlib.Path, out: pathlib.Path, fs
     here = pathlib.Path(__file__).resolve().parent
     script = here / "fsmod_make.py"
     say("easyfsmod (qemu direct, appliance from ghcr): fs=%s" % fs)
-    r = subprocess.run([sys.executable, str(script), "--work", str(work), "--tree", str(tree_tar),
-                        "--out", str(out), "--fs", fs, "--size-gib", str(size_gib)],
-                       text=True, capture_output=True)
+    # STREAM fsmod_make's output (do not capture): its traceback must reach THIS job's log, or a
+    # silent exit-1 gives us nothing to debug (MEASURED: empty tail hid the appliance failure).
+    r = subprocess.run([sys.executable, "-u", str(script), "--work", str(work), "--tree", str(tree_tar),
+                        "--out", str(out), "--fs", fs, "--size-gib", str(size_gib)])
     if r.returncode != 0:
-        tail = ("\n".join((r.stdout or "").splitlines()[-40:]) + "\n" +
-                "\n".join((r.stderr or "").splitlines()[-40:]))
-        raise SystemExit("agentdisk: appliance disk build failed (%d):\n%s" % (r.returncode, tail))
-    if r.stdout:
-        say(r.stdout.strip().splitlines()[-1])
+        raise SystemExit("agentdisk: appliance disk build failed (%d) - see the fsmod_make output above" % r.returncode)
 
 
 def make_ext4_disk(work: pathlib.Path, tree: pathlib.Path, raw_name: str = "disk.raw",
