@@ -286,7 +286,11 @@ def _ensure_nix_on_path() -> None:
 def run(argv: list[str], *, cwd: pathlib.Path | None = None, step: str,
         env: dict | None = None) -> str:
     say("$ %s" % " ".join(argv[:6]))
-    r = subprocess.run(argv, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
+    # run as ROOT: the nix store (/nix) is root-owned; a non-root `nix build` cannot write per-user
+    # profiles ("/nix/var/nix/profiles/per-user: Operation not permitted"). sudo -E keeps PATH (so
+    # `nix` is found) and NIX_CONFIG.
+    full = argv if os.geteuid() == 0 else ["sudo", "-E"] + argv
+    r = subprocess.run(full, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
                        env=env)
     if r.returncode != 0:
         tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-25:]

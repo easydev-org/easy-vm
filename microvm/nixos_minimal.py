@@ -53,8 +53,6 @@ async def build(work: pathlib.Path) -> None:
                             capture_output=True, text=True).stdout.strip()
         if nb:
             subprocess.run(["sudo", "-n", "ln", "-sf", nb, "/usr/local/bin/nix"], check=False)
-        # the build runs as this (non-root) user; let it read/write the store the installer made as nix
-        subprocess.run(["sudo", "-n", "chmod", "-R", "a+rwX", "/nix"], check=False)
     from vm import run_builder
     builder = importlib.import_module(BUILD_SCRIPT)
     await run_builder(builder, _p.Path(work), BUILD_PARAM, BUILD_VALUE)
