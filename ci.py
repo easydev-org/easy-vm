@@ -70,8 +70,17 @@ async def main() -> int:
     ok = True
     for name, tr in results.items():
         state = "SKIPPED" if tr.skipped else ("ok" if tr.ok else "FAILED")
-        print(f"  {name:32s} {state} {tr.error[:60]}")
+        print(f"  {name:32s} {state} {tr.error[:80]}")
         ok = ok and tr.ok
+        # on failure, dump each job's tail so the real error is visible in the orchestrator log
+        if not tr.ok and not tr.skipped:
+            for jn, jr in tr.jobs.items():
+                if jr.ok:
+                    continue
+                print(f"    --- {jn} (error={jr.error!r}, exit={getattr(jr.result,'exit',None)}) ---")
+                out = jr.result.output if jr.result else []
+                for ln in out[-40:]:
+                    print("      " + ln)
     return 0 if ok else 1
 
 
