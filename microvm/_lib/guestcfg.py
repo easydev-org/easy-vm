@@ -802,8 +802,22 @@ def lxc_rootfs_url(distro: str, release: str, arch: str = "amd64", variant: str 
 
     base = "%s/%s/%s/%s/%s/" % (LXC_IMAGES, distro, release, arch, variant)
     log("lxc: listing %s" % base)
-    with urllib.request.urlopen(base, timeout=120) as r:
-        page = r.read().decode("utf-8", "replace")
+    # the directory listing can hit a transient "Network is unreachable" / 5xx on a shared runner;
+    # retry a few times before giving up (the tarball fetch already retries).
+    import time as _t
+    page = ""
+    last = None
+    for attempt in range(1, 6):
+        try:
+            with urllib.request.urlopen(base, timeout=120) as r:
+                page = r.read().decode("utf-8", "replace")
+            break
+        except Exception as e:  # noqa: BLE001
+            last = e
+            log("lxc: listing attempt %d failed: %s" % (attempt, e))
+            if attempt == 5:
+                raise
+            _t.sleep(min(2 ** attempt, 20))
     builds = sorted(set(re.findall(r'href="(\d{8}_\d{2}%3A\d{2})/"', page)))
     if not builds:
         raise BuildError("lxc %s/%s" % (distro, release),
