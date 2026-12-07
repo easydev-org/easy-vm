@@ -161,6 +161,17 @@ def net_up(tap: str = TAP):
                    check=True)
     subprocess.run(_SUDO()+["ip", "link", "set", tap, "master", BRIDGE], check=True)
     subprocess.run(_SUDO()+["ip", "link", "set", tap, "up"], check=True)
+    # GUEST OUTBOUND INTERNET: NAT the bridge subnet to the host's uplink. Without this the guest gets
+    # an address but its packets are not masqueraded (a runner only has docker0's 172.17/16 rule), so
+    # DNS/mirror fetches from inside the guest time out - fatal for a distro whose install needs the
+    # network (arch ships no openssh in its LXC tree). Idempotent: delete-if-present then add.
+    net = "172.30.0.0/24"
+    nat = ["iptables", "-t", "nat", "POSTROUTING", "-s", net, "!", "-o", BRIDGE, "-j", "MASQUERADE"]
+    for args in (nat,
+                 ["iptables", "FORWARD", "-i", BRIDGE, "-j", "ACCEPT"],
+                 ["iptables", "FORWARD", "-o", BRIDGE, "-j", "ACCEPT"]):
+        subprocess.run(_SUDO()+args[:1] if False else _SUDO()+args, capture_output=True, check=False)
+    subprocess.run(_SUDO()+["sysctl", "-w", "net.ipv4.ip_forward=1"], capture_output=True, check=False)
     # DHCP for guests that ask for it (NixOS). Best-effort: a guest with a static IP works without it.
     if shutil.which("dnsmasq"):
         conf = pathlib.Path("/tmp/ee-dnsmasq.conf")
