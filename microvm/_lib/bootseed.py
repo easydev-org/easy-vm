@@ -133,8 +133,8 @@ async def build(work: pathlib.Path, *, tree: pathlib.Path, disk: pathlib.Path, p
 
     # A DISK FROM THE TREE, WITH NO MOUNT. This is the ext4 builder every image here uses.
     raw = disk
-    run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
-         str(raw), "4096M"], step="mke2fs (ext4 from a directory, no mount)")
+    import agentdisk as _ad
+    raw = _ad.make_ext4_disk(work, tree, raw.name, 4)
 
     body = bootstrap_script(packages=packages, manager=manager, extra=extra)
     vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),

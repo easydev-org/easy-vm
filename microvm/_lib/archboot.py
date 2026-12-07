@@ -835,9 +835,9 @@ async def build(work: pathlib.Path, desktop: str) -> None:
                      binary=agentboot.agent_binary(work, os_name="linux"))
 
     # THE DISK, FROM THE DIRECTORY. `-d` is ext4's own "populate from a tree" - no mount anywhere.
-    raw = work / "arch.raw"
-    run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
-         str(raw), "131072M"], step="mke2fs")
+    # disk via easyfsmod (alpine appliance mkfs.ext4) - NO host mke2fs
+    import agentdisk as _ad
+    raw = _ad.make_ext4_disk(work, tree, "arch.raw", 128)
 
     # THE SEEDER GOES INTO THE SHARE BEFORE THE BOOT: the guest has no network until it is up, and
     # the oneshot fetches from the bridge the moment it has an address.

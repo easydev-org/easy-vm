@@ -417,9 +417,9 @@ def main() -> int:
     _dest.chmod(0o755)
 
     raw = work / (PREFIX + ".raw")
-    run(["mke2fs", "-q", "-F", "-t", "ext4", "-d", str(tree), "-b", "4096",
-         str(raw), "131072M"], step="mke2fs")
-    say("mke2fs: %s" % raw)
+    import agentdisk as _ad
+    raw = _ad.make_ext4_disk(work, tree, raw.name, 128)
+    say("disk (easyfsmod): %s" % raw)
 
     boot_and_configure(work, tree, raw)
 

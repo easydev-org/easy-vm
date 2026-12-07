@@ -1023,7 +1023,7 @@ def build(work: pathlib.Path, desktop: str) -> None:
 
     # --- 4. the disk --------------------------------------------------------------------
     raw = work / "rootfs.raw"
-    mke2fs_image(root, raw, size_mb=131072)
+    import agentdisk as _ad; _ad.make_ext4_disk(work, root, raw.name, 128)
     to_qcow2(raw, work / "arch.qcow2")
     raw.unlink(missing_ok=True)
 

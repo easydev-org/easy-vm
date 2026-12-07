@@ -117,6 +117,21 @@ def _make_disk(work: pathlib.Path, tree_tar: pathlib.Path, out: pathlib.Path, fs
         say(r.stdout.strip().splitlines()[-1])
 
 
+def make_ext4_disk(work: pathlib.Path, tree: pathlib.Path, raw_name: str = "disk.raw",
+                  size_gib: int = 128) -> pathlib.Path:
+    """Create an ext4 disk from a directory tree via easyfsmod (NO mke2fs, NO host mkfs).
+
+    This is the ONE way to turn a rootfs tree into a bootable disk: tar the tree, then easyfsmod's
+    alpine appliance mkfs.ext4 + extract it (qemu direct). Used by every builder so no host `mke2fs`
+    ever touches a disk. Returns the raw disk path under `work`."""
+    work = pathlib.Path(work)
+    tree_tar = work / (raw_name + ".tree.tar")
+    out = work / raw_name
+    _tar_tree(tree, tree_tar)
+    _make_disk(work, tree_tar, out, "ext4-alpine", size_gib)
+    return out
+
+
 # ----------------------------------------------------------------------------- the agent, over HTTP
 
 def _daemon_agent(daemon_url: str, path: str, *, body: dict | None = None,
