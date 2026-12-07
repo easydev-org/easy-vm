@@ -9,6 +9,10 @@ from __future__ import annotations
 
 import os
 
+DISTRO = "hello"
+# hello has a single task (no prepare/smoke split), so ci.py gives it its own preset.
+TASK_NAMES = ["hello-publish"]
+
 
 def tasks():
     from gharunner.plan import Task, Job

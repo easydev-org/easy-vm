@@ -26,8 +26,12 @@ from microvm import all_tasks, distros
 
 
 def _tasks_of(d: str) -> list[str]:
-    """The two Task names belonging to a distro (prepare + smoke)."""
-    return [f"{d}-prepare", f"{d}-smoke"]
+    """The Task names belonging to a distro: its module's TASK_NAMES if declared, else prepare+smoke."""
+    from microvm import _load  # noqa: F401  (discovery helper)
+    import importlib, microvm
+    mod = importlib.import_module("microvm." + d.replace("-", "_"))
+    names = getattr(mod, "TASK_NAMES", None)
+    return list(names) if names else [f"{d}-prepare", f"{d}-smoke"]
 
 
 def build_plan() -> Plan:
