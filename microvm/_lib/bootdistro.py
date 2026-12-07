@@ -55,7 +55,7 @@ import seedboot
 import agentboot
 import agentdisk
 from guestcfg import BRIDGE, USER, fetch_tarball, lxc_rootfs_url
-from easyvm.asyncvm import AsyncEasyVM
+from vm import AsyncEasyVM
 from easyvm.rootfs import unpack_image
 
 # REUSE THE SPEC, NOT THE BUILD. `DISTRIBUTIONS` already carries each row's source, package list,

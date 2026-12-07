@@ -34,7 +34,7 @@ import urllib.request
 from easyvm.rootfs import BuildError, log, need_files, run, to_qcow2
 import asyncio
 import seedboot
-from easyvm.asyncvm import AsyncEasyVM
+from vm import AsyncEasyVM
 
 from guestcfg import configure_guest
 

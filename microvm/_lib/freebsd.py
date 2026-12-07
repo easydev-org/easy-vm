@@ -45,7 +45,7 @@ import urllib.request
 import asyncio
 
 import seedboot
-from easyvm.asyncvm import AsyncEasyVM
+from vm import AsyncEasyVM
 
 VERSION = os.environ.get("FREEBSD_VERSION", "15.1-RELEASE")
 MIRROR = os.environ.get("FREEBSD_MIRROR", "https://download.freebsd.org/releases")

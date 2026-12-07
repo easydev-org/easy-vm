@@ -62,7 +62,7 @@ import shutil
 import subprocess
 import sys
 
-from easyvm.asyncvm import AsyncEasyVM, budget
+from vm import AsyncEasyVM, budget
 from easyvm.progress import step as log_step
 
 # THE MARKER THE GUEST ITSELF WRITES WHEN THE SCRIPT HAS FINISHED. Not the script's exit status -

@@ -59,7 +59,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import seedboot
 from guestcfg import BRIDGE, USER
-from easyvm.asyncvm import AsyncEasyVM
+from vm import AsyncEasyVM
 
 KERNEL = "microvm-bzImage"
 PREFIX = "nixos"

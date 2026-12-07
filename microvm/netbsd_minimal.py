@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import pathlib
 
-from ._lib.hypervisor import guest_tasks
+from ._lib.tasks import guest_tasks
 
 DISTRO = "netbsd-minimal"
 BUILD_SCRIPT = "netbsd"

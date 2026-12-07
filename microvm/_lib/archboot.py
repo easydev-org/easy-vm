@@ -50,7 +50,7 @@ import seedboot
 from guestcfg import BRIDGE, USER
 from seedboot import BRIDGE_PORT
 
-from easyvm.asyncvm import AsyncEasyVM, budget
+from vm import AsyncEasyVM, budget
 
 KERNEL = "microvm-bzImage"
 MACHINE = "microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off"

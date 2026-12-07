@@ -45,7 +45,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import seedboot
 
-from easyvm.asyncvm import AsyncEasyVM
+from vm import AsyncEasyVM
 from easyvm.oci import Registry
 from easyvm.assets import push_many
 
