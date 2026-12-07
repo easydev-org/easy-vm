@@ -18,6 +18,12 @@ on:
 
 jobs:
   ci:
+    # the orchestrator inside the reusable workflow dispatches child runs + publishes to ghcr, so the
+    # caller must GRANT these (a called workflow cannot exceed the caller's permissions).
+    permissions:
+      actions: write
+      contents: read
+      packages: write
     uses: easydev-org/gha-runner/.github/workflows/orchestrate.yml@main
     with:
       path: .
