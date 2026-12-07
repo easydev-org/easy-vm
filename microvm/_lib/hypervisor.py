@@ -228,6 +228,7 @@ class Hypervisor:
 
     def _wait_up_sync(self, deadline: float) -> dict:
         last = {}
+        start = time.monotonic()
         while time.monotonic() < deadline:
             if self._proc and self._proc.poll() is not None:
                 tail = ""
@@ -251,6 +252,15 @@ class Hypervisor:
                     last = json.loads(r.read() or b"{}")
                 if last.get("status"):
                     return last
+                # the daemon answers but the VM was never started: the hypervisor child died at spawn.
+                # Fail fast (25s) instead of waiting the whole boot budget, and show its stderr.
+                if str(last.get("status","")).lower() in ("not_started","stopped") or last.get("running") is False:
+                    if time.monotonic() - start > 25:
+                        hv = ""
+                        try: hv = pathlib.Path("/tmp/easy-hypervisor-hypervisor.log").read_text(errors="replace")[-4000:]
+                        except Exception as e: hv = "(no hypervisor log: %s)" % e
+                        toml = (self.work / "machine.toml").read_text(errors="replace")
+                        raise SystemExit("easy-hypervisor VM never started (state=%r)\n--- machine.toml ---\n%s\n--- /tmp/easy-hypervisor-hypervisor.log ---\n%s" % (last, toml, hv))
             except Exception:
                 pass
             time.sleep(0.5)
