@@ -1,22 +1,48 @@
-"""Guest: nixos-minimal. Auto-generated translation of the old nixos-minimal workflow.
+"""Guest: nixos-minimal — rootfs build, publish, and smoke, all in this one module.
 
-Old flow (one workflow per artifact): PREPARE builds the rootfs with `.github/nixos.py` and publishes it to
-ghcr; INSTALL pulls it and boots it, asserting on the console. Here that is two Tasks (prepare, smoke).
+Translated from the old per-artifact `nixos-minimal` workflow (prepare.py + walkthrough.py). The shared builders
+live in `microvm/_lib/` (a reusable library, not `.github/`); this file is the entry that drives one
+guest: build its rootfs, publish each file to its ghcr tag, then boot it on easy-hypervisor and assert.
 """
 from __future__ import annotations
 
-from ._common import prepare_task, smoke_task
+import asyncio
+import pathlib
+
+from ._lib.hypervisor import SMOKE_TASK  # shared smoke-task factory
 
 DISTRO = "nixos-minimal"
-BUILD_SCRIPT = ".github/nixos.py"
-BUILD_ENV = {}
+BUILD_SCRIPT = "nixos"
+BUILD_PARAM = None     # which kwarg the builder takes ("distro"/"desktop"/None)
+BUILD_VALUE = None
 # (ghcr tag, file the build produces) - one tag per file
 OUTPUTS = [("rootfs-nixos-minimal-disk", "nixos.raw.zst")]
-WALKTHROUGH = "prepare/nixos-minimal/walkthrough.py"
 
+# Boot recipe + assertions distilled from the old walkthrough.py, as data.
+SMOKE = dict(
+    args=['-machine', 'microvm,accel=kvm,acpi=on,pic=on,rtc=on,pcie=off,graphics=off', '-cpu', 'Skylake-Client-v4', '-smp', '4', '-m', '768', '-chardev', 'socket,id=qga0,path=qga.sock,server=on,wait=off', '-device', 'virtio-serial-device', '-device', 'virtserialport,chardev=qga0,name=org.qemu.guest_agent.0', '-serial', 'file:console.log', '-drive', 'file=nixos.raw,if=none,format=raw,discard=unmap,id=target', '-device', 'virtio-blk-device,drive=target', '-netdev', 'tap,id=net0,ifname=qemutap0,script=no,downscript=no', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01', '-kernel', 'microvm-bzImage', '-append', 'console=ttyS0 root=/dev/vda rw rootfstype=ext4 init=/nixos-system/init pci=off'],
+    waits=[['Linux version', '180']],           # [(console substring, seconds), ...]
+    settle=20,
+    screenshot=False,
+    agent_exec=True,
+    disk="nixos.raw",
+)
+
+
+async def build(work: pathlib.Path) -> None:
+    """Run this guest's builder; it writes the compressed disk(s) named in OUTPUTS into `work`."""
+    import sys, importlib, asyncio
+    from pathlib import Path
+    work = Path(work)
+    lib = Path(__file__).resolve().parent / "_lib"
+    sys.path.insert(0, str(lib))      # builders use plain `import seedboot`, `import agentboot`
+    builder = importlib.import_module(BUILD_SCRIPT)
+    if BUILD_PARAM in ("distro", "desktop"):
+        r = builder.build(work, BUILD_VALUE)
+    else:
+        r = builder.build(work)
+    if asyncio.iscoroutine(r):
+        await r
 
 def tasks():
-    return [
-        prepare_task(DISTRO, BUILD_SCRIPT, BUILD_ENV, OUTPUTS),
-        smoke_task(DISTRO, WALKTHROUGH, [t for t, _ in OUTPUTS], needs=("nixos-minimal-prepare",)),
-    ]
+    return SMOKE_TASK(DISTRO, build, OUTPUTS, SMOKE)

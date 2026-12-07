@@ -13,24 +13,28 @@ easy-vm/
 ├── ci.py                        THE orchestration: imports every guest, builds the Plan + presets.
 ├── microvm/                     the microvm family (one module per guest)
 │   ├── __init__.py              auto-discovers every <guest>.py, exposes all_tasks() / distros()
-│   ├── _common.py               prepare_task() + smoke_task() factories (the real flow)
-│   ├── alpine_minimal.py        DISTRO/BUILD_SCRIPT/BUILD_ENV/OUTPUTS/WALKTHROUGH + tasks()
-│   ├── arch_i3.py
-│   ├── arch_gnome.py
-│   ├── freebsd_minimal.py
+│   ├── _lib/                    SHARED LIBRARY (not .github): rootfs builders + hypervisor + oci
+│   │   ├── bootdistro.py argboot.py freebsd.py netbsd.py nixos.py … (the real builders, reused)
+│   │   ├── hypervisor.py        boot easy-hypervisor, tail console, assert, agent-exec, screenshot
+│   │   ├── oci.py               push_file / pull (ghcr tag I/O)
+│   │   └── agentboot.py agentdisk.py seedboot.py … (builder helpers)
+│   ├── alpine_minimal.py        build() + OUTPUTS + SMOKE (boot recipe/asserts as data) + tasks()
+│   ├── arch_i3.py  arch_gnome.py  freebsd_minimal.py  …
 │   └── … (38 guests)
-├── prepare/<guest>/             the OLD per-guest scripts, reused unchanged
-│   ├── prepare.py               (build + publish; kept as the reference the Tasks reproduce)
-│   └── walkthrough.py           (boot + assert; driven by the smoke Task via easy-hypervisor)
-└── .github/                     the OLD builder scripts (bootdistro.py, archboot.py, …) + assets
+└── .github/workflows/ci.yml     THE only workflow
 ```
 
 ## The flow per guest (two Tasks)
 
 | Task | what it does | where |
 |---|---|---|
-| `<guest>-prepare` | run the repo's own builder (`BUILD_SCRIPT` + `BUILD_ENV`), then push each produced file to its ghcr tag (`OUTPUTS`) | ubuntu runner, python |
-| `<guest>-smoke`   | pull those tags, boot with **easy-hypervisor** (VMM + `serve` control plane in one binary), run the walkthrough, assert the console/agent, stop | ubuntu runner, `/dev/kvm` |
+| `<guest>-prepare` | call the guest's `build()` (which drives the shared builder in `microvm/_lib/`), then `push_file` each produced file to its ghcr tag (`OUTPUTS`) | ubuntu runner, python |
+| `<guest>-smoke`   | pull those tags, boot with **easy-hypervisor** (VMM + `serve` in one binary) via `_lib/hypervisor.py`, assert on the guest's `SMOKE` data (console waits, agent exec, screenshot), stop | ubuntu runner, `/dev/kvm` |
+
+`SMOKE` (boot `args`, console `waits`, `settle`, `screenshot`/`agent_exec` flags, `disk`) is the distilled
+data from the old `walkthrough.py`; the walkthroughs are gone. The old `easyemu_run`/`easyemu_launch`
+shims and the `EASYEMU_BIN`/`EASY_HYPERVISOR_BIN` env are removed - `_lib/hypervisor.py` talks to
+easy-hypervisor directly.
 
 The OSes and capabilities live in Python (`Task(os=..., needs_caps=...)`); the workflow names none.
 
@@ -53,6 +57,6 @@ gh workflow run ci.yml -f targets=microvm.bsd
 
 ## Adding a guest
 
-Drop a new `microvm/<name>.py` with `DISTRO`, `BUILD_SCRIPT`, `BUILD_ENV`, `OUTPUTS`, `WALKTHROUGH`
-and a `tasks()` returning `prepare_task(...)` + `smoke_task(...)`. `__init__.py` discovers it, `ci.py`
-adds it to `microvm.all`, and a `microvm.<name>` preset appears automatically.
+Drop a new `microvm/<name>.py` with `DISTRO`, `BUILD_SCRIPT`/`BUILD_PARAM`/`BUILD_VALUE`, `OUTPUTS`,
+`SMOKE`, and a `build()` that drives the shared builder; `tasks()` returns `SMOKE_TASK(...)`. `__init__.py`
+discovers it, `ci.py` adds it to `microvm.all`, and a `microvm.<name>` preset appears automatically.

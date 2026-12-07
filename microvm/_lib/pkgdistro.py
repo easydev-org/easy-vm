@@ -596,7 +596,7 @@ def build(work: pathlib.Path, distro: str) -> None:
                                   repository=os.environ.get("EASYVM_PACKAGE",
                                                             "easydev-org/easyvm-microvm"),
                                   token=os.environ.get("GITHUB_TOKEN", ""))
-            run([sys.executable, str(work / ".github/make-initramfs.py"),
+            run([sys.executable, str(pathlib.Path(__file__).resolve().parent / "make-initramfs.py"),
                  "--busybox", str(busybox), "--kver", kver,
                  "--modules-dir", str(root / "lib/modules" / kver),
                  "--out", str(initramfs), "--root", "/dev/vda", "--fstype", "ext4",

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""easyemu_launch — a drop-in replacement for the `easyvm` daemon+client, backed by `easyemu serve`.
+"""hypervisor — boot a guest with easy-hypervisor and assert on its console.
+
+This replaces the old `easyemu_launch`/`easyemu_run` shims. easy-hypervisor (a Cloud
 
 WHY THIS EXISTS
 ---------------
@@ -42,7 +44,7 @@ TAP = "ee0tap"
 
 def _need(v, msg):
     if v is None:
-        raise SystemExit("easyemu_launch: %s" % msg)
+        raise SystemExit("hypervisor: %s" % msg)
     return v
 
 
@@ -99,14 +101,6 @@ def parse_qemu_argv(args: list[str]) -> dict:
         if a == "-vnc":
             f["vnc"] = nxt; i += 2; continue
         i += 1
-    # Diagnostic/override hooks (probe only): force vCPU count; append a virtio_mmio.device hint.
-    _smp = os.environ.get("EASYEMU_SMP")
-    if _smp:
-        try: f["smp"] = int(_smp)
-        except ValueError: pass
-    _hint = os.environ.get("EASYEMU_VIRTIO_HINT")
-    if _hint:
-        f["cmdline"] = ((f["cmdline"] or "") + " " + _hint).strip()
     return f
 
 
@@ -171,7 +165,7 @@ def net_up(tap: str = TAP):
         pid = subprocess.run(["dnsmasq", "-C", str(conf), "--pid-file=/tmp/ee-dnsmasq.pid",
                               "--log-facility=/tmp/ee-dnsmasq.log"], capture_output=True)
         if pid.returncode == 0:
-            print("easyemu_launch: dnsmasq DHCP on %s" % BRIDGE, flush=True)
+            print("hypervisor: dnsmasq DHCP on %s" % BRIDGE, flush=True)
 
 
 def net_down(tap: str = TAP, bring_down_bridge: bool = True):
@@ -187,8 +181,8 @@ def net_down(tap: str = TAP, bring_down_bridge: bool = True):
         subprocess.run(["ip", "link", "del", BRIDGE], capture_output=True, check=False)
 
 
-class EasyemuVM:
-    """Async client shaped like `easyvm.asyncvm.AsyncEasyVM`, backed by `easyemu serve`.
+class Hypervisor:
+    """Async client shaped like `easyvm.asyncvm.AsyncEasyVM`, backed by the easy-hypervisor `serve` control plane.
 
     The daemon is started lazily by the first `launch()` (so a walk that never boots, e.g. a
     prepare-only path, costs nothing). `launch(disk, args)` parses `args` into a MachineConfig and
@@ -196,10 +190,10 @@ class EasyemuVM:
     instance stops the old and starts the new). `agent(path, body)` runs the reverse-channel op.
     """
 
-    def __init__(self, daemon_url: str, *, easyemu: str | None = None, work: str = "/tmp/easyemu-walk",
+    def __init__(self, daemon_url: str, *, binary: str, work: str = "/tmp/easyhv-walk",
                  agent_listen: str | None = None):
         self.base = daemon_url.rstrip("/")
-        self.easyemu = easyemu or os.environ.get("EASYEMU_BIN", "/usr/local/bin/easyemu")
+        self.easyemu = binary  # the easy-hypervisor executable (VMM + serve in one binary)
         self.work = pathlib.Path(work)
         self.work.mkdir(parents=True, exist_ok=True)
         self.agent_listen = agent_listen or ("%s:%d" % (BRIDGE_IP, AGENT_PORT))
@@ -235,7 +229,7 @@ class EasyemuVM:
                     tail = (self.work / "serve.log").read_text(errors="replace")[-1500:]
                 except Exception:
                     pass
-                raise SystemExit("easyemu serve exited early (see %s):\n%s" % (self.work / "serve.log", tail))
+                raise SystemExit("easy-hypervisor serve exited early (see %s):\n%s" % (self.work / "serve.log", tail))
             try:
                 with urllib.request.urlopen(self.base + "/api/state", timeout=3) as r:
                     last = json.loads(r.read() or b"{}")
@@ -244,7 +238,7 @@ class EasyemuVM:
             except Exception:
                 pass
             time.sleep(0.5)
-        raise SystemExit("easyemu serve never reached a running state: %r" % last)
+        raise SystemExit("easy-hypervisor serve never reached a running state: %r" % last)
 
     def _start_sync(self, args: list[str], disk: str, timeout: float) -> dict:
         f = parse_qemu_argv(args)
@@ -261,7 +255,7 @@ class EasyemuVM:
         # argv names the tap (e.g. ifname=qemutap0); create that exact interface on our bridge (which
         # carries 172.30.0.1) so the baked static 172.30.0.2/24 guest can dial out and be accepted.
         # EASYEMU_NO_TAP=1 skips net entirely (diagnosis: does a guest boot without the TAP?).
-        want_net = f.get("has_nic") and os.environ.get("EASYEMU_NO_TAP") != "1"
+        want_net = bool(f.get("has_nic"))
         if want_net:
             net_up(f["tap"] or TAP)
             self._net = True
@@ -386,3 +380,75 @@ class EasyemuVM:
 
     async def snapshot(self):
         return await self._post({"command": "snapshot"})
+
+
+# ============================ the two-Task flow, as a factory ============================
+#
+# A guest module passes its build() coroutine, its OUTPUTS, and its SMOKE data here and gets back the two
+# Tasks (prepare -> smoke). The Jobs run ON a runner: prepare imports this guest module, awaits build(),
+# and pushes each produced file; smoke pulls the tags, boots with easy-hypervisor, and asserts on SMOKE.
+# No EASYEMU_* env, no easyemu_run: the smoke Job imports microvm._lib.hypervisor.Hypervisor directly.
+
+from gharunner.plan import Task, Job  # noqa: E402
+
+
+def SMOKE_TASK(distro: str, build, outputs, smoke: dict) -> list[Task]:
+    mod = "microvm." + distro.replace("-", "_")
+    tags = [t for t, _ in outputs]
+    files = [f for _, f in outputs]
+
+    # ---- prepare: build the rootfs and publish each file to its ghcr tag ----
+    prepare_code = f'''
+import asyncio, os
+from pathlib import Path
+from {mod} import build, OUTPUTS
+from microvm._lib.oci import push_file
+work = Path(os.environ["EASYVM_WORK"])
+asyncio.run(build(work))
+for tag, f in OUTPUTS:
+    push_file(tag, str(work / f), repo=os.environ["GITHUB_REPOSITORY"], token=os.environ["GITHUB_TOKEN"])
+    print("published", tag)
+'''
+    prepare = Task(f"{distro}-prepare", os="ubuntu-latest", needs_caps=("python",),
+                   jobs=(Job("build", kind="python", code=prepare_code, timeout=3600),
+                         ),)
+
+    # ---- smoke: pull the tags, boot with easy-hypervisor, assert, stop ----
+    smoke_code = f'''
+import asyncio, os, pathlib
+from {mod} import SMOKE
+from microvm._lib.hypervisor import Hypervisor, run_smoke
+work = pathlib.Path(os.environ["EASYVM_WORK"]); work.mkdir(parents=True, exist_ok=True)
+asyncio.run(run_smoke(work, SMOKE, binary=os.environ["EASY_HYPERVISOR"], tags={tags!r}))
+'''
+    smoke_t = Task(f"{distro}-smoke", os="ubuntu-latest", needs=(f"{distro}-prepare",),
+                   needs_caps=("kvm", "docker"),
+                   jobs=(Job("boot", kind="python", code=smoke_code, timeout=2700,
+                             setup="python3 -m pip install --quiet httpx"),))
+    return [prepare, smoke_t]
+
+
+async def run_smoke(work, smoke: dict, *, binary: str, tags: list[str]) -> None:
+    """Pull `tags` into `work`, boot with easy-hypervisor using `smoke['args']`, assert on
+    `smoke['waits']`, optionally exec an agent command / screenshot, then stop."""
+    import asyncio as _a
+    from . import oci
+    for tag in tags:
+        oci.pull(tag, str(work / oci.walk_filename(tag)), tok=os.environ.get("GITHUB_TOKEN", ""))
+    vm = Hypervisor("http://127.0.0.1:18080", binary=binary, work=str(work))
+    await vm.launch(smoke.get("disk") or "", list(smoke["args"]))
+    try:
+        for wanted, seconds in smoke["waits"]:
+            ok = await vm.wait_for(wanted, float(seconds))
+            assert ok, "console never showed %r within %ss" % (wanted, seconds)
+            print("console said %r" % wanted)
+        await _a.sleep(float(smoke.get("settle", 10)))
+        if smoke.get("agent_exec") and smoke.get("disk"):
+            code, out = await vm.exec_agent("id -un; uname -srm")
+            assert code == 0 and (out or "").strip(), "agent did not run: %r %r" % (code, out)
+            print("agent ok:", (out or "").strip()[:120])
+        if smoke.get("screenshot"):
+            await vm.screenshot(str(work / "screen.png"))
+            print("screenshot ->", work / "screen.png")
+    finally:
+        await vm.stop()

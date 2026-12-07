@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Pull our guest artifacts from ghcr (ghcr.io/easydev-org/easyvm-microvm) by tag.
+"""Pull/push guest artifacts to ghcr by tag (the registry I/O used by prepare and smoke).
 
-    python3 .github/easyemu_pull.py --work /work --tags microvm-bzImage rootfs-alpine-minimal-disk ...
+    python3 -m microvm._lib.oci --work /work --tags microvm-bzImage rootfs-alpine-minimal-disk ...
 
 Reads GITHUB_TOKEN from the environment. Writes `<work>/<local-name>` for each tag; `.zst` names are
 decompressed to their plain `.raw` (the layer is a zstd stream, per bootdistro.py). Best-effort: a
@@ -53,6 +53,14 @@ def pull(tag: str, out: str, tok: str) -> None:
             f.write(_get(f"{REG}/v2/{REPO_PATH}/blobs/{layer['digest']}", h))
     print("pulled %s -> %s (%d bytes)" % (tag, out, os.path.getsize(out)), flush=True)
 
+
+
+def push_file(tag: str, path: str, *, repo: str, token: str) -> None:
+    """Publish one local file to its ghcr tag, using the easyvm client's OCI Registry (the same code the
+    old prepare.py called). Re-pushing an unchanged file costs nothing (the digest already exists)."""
+    from easyvm.oci import Registry  # provided by the easyvm-client image
+    reg = Registry("ghcr.io", repo, token=token)
+    reg.push(tag, path)
 
 
 def walk_filename(tag: str) -> str:
