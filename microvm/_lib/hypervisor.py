@@ -164,6 +164,9 @@ def net_up(tap: str = TAP):
     # DHCP for guests that ask for it (NixOS). Best-effort: a guest with a static IP works without it.
     if shutil.which("dnsmasq"):
         conf = pathlib.Path("/tmp/ee-dnsmasq.conf")
+        # DHCP only (port=0). DNS is provided by writing a public nameserver INTO each guest's
+        # /etc/resolv.conf (bootdistro/seedboot), so we do not run a second resolver that would fight
+        # easy-hypervisor's own net. dhcp-option=6 is left pointing at the bridge only as a fallback.
         conf.write_text("interface=%s\nbind-dynamic\nport=0\n"
                         "dhcp-range=172.30.0.100,172.30.0.150,255.255.255.0,2h\n"
                         "dhcp-option=3,%s\ndhcp-option=6,%s\n" % (BRIDGE, BRIDGE_IP, BRIDGE_IP))

@@ -282,6 +282,17 @@ def write_files(tree: pathlib.Path, distro: str, spec: dict) -> None:
         put(tree / "etc/apk/repositories", "%s/main\n%s/community\n" % (base, base))
         say("alpine repositories at %s" % base)
 
+    # DNS: every guest gets a PUBLIC nameserver in /etc/resolv.conf. The guest gets an IP over DHCP but
+    # the bridge (172.30.0.1) is not a resolver, so a distro whose install needs the network (arch's
+    # minimal LXC tree has no openssh) failed "Could not resolve host". 1.1.1.1 is reachable via NAT.
+    try:
+        rc = tree / "etc/resolv.conf"
+        if rc.is_symlink() or rc.exists():
+            rc.unlink()
+        put(rc, "nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+    except Exception as e:  # noqa: BLE001
+        say("resolv.conf write skipped: %s" % e)
+
     # ARCH: a known-good pacman mirror (the LXC tree's mirrorlist can be stale/placeholder). The
     # official CDN is one host; the guest reaches it over the same networkd/DNS path as debian/fedora.
     if distro == "arch":
