@@ -106,9 +106,11 @@ def _make_disk(work: pathlib.Path, tree_tar: pathlib.Path, out: pathlib.Path, fs
     here = pathlib.Path(__file__).resolve().parent
     script = here / "fsmod_make.py"
     say("easyfsmod (qemu direct, appliance from ghcr): fs=%s" % fs)
-    # STREAM fsmod_make's output (do not capture): its traceback must reach THIS job's log, or a
-    # silent exit-1 gives us nothing to debug (MEASURED: empty tail hid the appliance failure).
-    r = subprocess.run([sys.executable, "-u", str(script), "--work", str(work), "--tree", str(tree_tar),
+    # easyfsmod launches the appliance qemu with accel=kvm and REFUSES a TCG fallback; a non-root user
+    # (uid 1001) cannot open /dev/kvm (root:kvm 660). Run the disk build AS ROOT (sudo -E keeps env),
+    # so kvm is available without touching the device perms. STREAM output so its traceback is visible.
+    sudo = [] if os.geteuid() == 0 else ["sudo", "-E"]
+    r = subprocess.run(sudo + [sys.executable, "-u", str(script), "--work", str(work), "--tree", str(tree_tar),
                         "--out", str(out), "--fs", fs, "--size-gib", str(size_gib)])
     if r.returncode != 0:
         raise SystemExit("agentdisk: appliance disk build failed (%d) - see the fsmod_make output above" % r.returncode)
