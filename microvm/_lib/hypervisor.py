@@ -392,6 +392,26 @@ class Hypervisor:
 from gharunner.plan import Task, Job  # noqa: E402
 
 
+# The easy-hypervisor binary (VMM + serve in ONE) is fetched from that repo's newest successful build
+# artifact. Shared by every guest's smoke Task through `toolchain_job`.
+EASY_HYPERVISOR_REPO = "easydev-org/easy-hypervisor"
+
+
+def toolchain_job(name: str = "toolchain", needs: tuple[str, ...] = ()) -> Job:
+    """A reusable Job that installs the smoke toolchain on a ubuntu child: zstd/ip/dnsmasq/curl/gh, then
+    downloads easy-hypervisor's newest build artifact to /usr/local/bin/easy-hypervisor. Every guest's
+    smoke Task includes this instead of inlining the same shell."""
+    return Job(name, kind="shell", needs=needs, timeout=900, shell=(
+        "set -euo pipefail\n"
+        "need=''; for c in zstd ip dnsmasq curl gh; do command -v $c >/dev/null 2>&1 || need=\"$need $c\"; done\n"
+        "[ -z \"$need\" ] || (apt-get -qq update && apt-get -y -qq install --no-install-recommends $need >/dev/null)\n"
+        f"run=$(gh api 'repos/{EASY_HYPERVISOR_REPO}/actions/runs?per_page=20' "
+        "--jq '[.workflow_runs[]|select(.name==\"build\" and .conclusion==\"success\")][0].id')\n"
+        f"gh run download \"$run\" -R {EASY_HYPERVISOR_REPO} -D /tmp/eh\n"
+        "install -m755 \"$(find /tmp/eh -type f -name easy-hypervisor | head -1)\" /usr/local/bin/easy-hypervisor\n"
+        "easy-hypervisor --version"))
+
+
 def SMOKE_TASK(distro: str, build, outputs, smoke: dict) -> list[Task]:
     """The two Tasks for a guest: prepare (build + publish) then smoke (pull + toolchain + boot).
 
@@ -426,16 +446,7 @@ def SMOKE_TASK(distro: str, build, outputs, smoke: dict) -> list[Task]:
     for tag in pull_tags:
         sjobs.append(Job(f"pull-{tag}", kind="file", action="get",
                          src=f"ghcr.io/{repo}:{tag}", dst="evm", token_env="GITHUB_TOKEN"))
-    toolchain = Job(
-        "toolchain", kind="shell", needs=tuple(j.name for j in sjobs), timeout=900,
-        shell=("set -euo pipefail\n"
-               "need=''; for c in zstd ip dnsmasq curl gh; do command -v $c >/dev/null 2>&1 || need=\"$need $c\"; done\n"
-               "[ -z \"$need\" ] || (apt-get -qq update && apt-get -y -qq install --no-install-recommends $need >/dev/null)\n"
-               "run=$(gh api 'repos/easydev-org/easy-hypervisor/actions/runs?per_page=20' "
-               "--jq '[.workflow_runs[]|select(.name==\"build\" and .conclusion==\"success\")][0].id')\n"
-               "gh run download \"$run\" -R easydev-org/easy-hypervisor -D /tmp/eh\n"
-               "install -m755 \"$(find /tmp/eh -type f -name easy-hypervisor | head -1)\" /usr/local/bin/easy-hypervisor\n"
-               "easy-hypervisor --version"))
+    toolchain = toolchain_job(needs=tuple(j.name for j in sjobs))
     boot_code = (
         "import asyncio, pathlib, subprocess\n"
         f"from {mod} import SMOKE\n"
