@@ -60,11 +60,18 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
         "#    easyvm-client *tools* (rootfs/oci helpers) and easy-hypervisor (the VMM).\n"
         "subprocess.run([sys.executable,'-m','pip','install','--quiet',\n"
         "                'git+https://github.com/easydev-org/easyvm-client.git@main'], check=True)\n"
-        "run=subprocess.run(['gh','api','repos/easydev-org/easy-hypervisor/actions/runs?per_page=20',\n"
-        "                    '--jq','[.workflow_runs[]|select(.name==\"build\" and .conclusion==\"success\")][0].id'],\n"
-        "                   capture_output=True,text=True)\n"
-        "rid=run.stdout.strip()\n"
-        "subprocess.run(['gh','run','download',rid,'-R','easydev-org/easy-hypervisor','-D','/tmp/eh'],check=True)\n"
+        "# easiest: the public latest release asset, if present; else the newest successful build artifact\n"
+        "import json, urllib.request as U\n"
+        "def _get(u):\n"
+        "    return U.urlopen(U.Request(u, headers={'Accept':'application/vnd.github+json'}), timeout=60).read()\n"
+        "os.makedirs('/tmp/eh', exist_ok=True)\n"
+        "runs=json.loads(_get('https://api.github.com/repos/easydev-org/easy-hypervisor/actions/runs?per_page=30'))\n"
+        "rid=next(r['id'] for r in runs['workflow_runs'] if r['name']=='build' and r['conclusion']=='success')\n"
+        "arts=json.loads(_get(f'https://api.github.com/repos/easydev-org/easy-hypervisor/actions/runs/{rid}/artifacts'))\n"
+        "aid=arts['artifacts'][0]['archive_download_url']\n"
+        "data=U.urlopen(U.Request(aid, headers={'Accept':'application/vnd.github+json'}), timeout=120).read()\n"
+        "import io, zipfile\n"
+        "zipfile.ZipFile(io.BytesIO(data)).extractall('/tmp/eh')\n"
         "b=next(Path('/tmp/eh').rglob('easy-hypervisor'))\n"
         "os.chmod(b,0o755); os.environ['EASY_HYPERVISOR']=str(b)\n"
         "# 2) pull the shared microvm kernel the builder expects in the work dir\n"
@@ -81,7 +88,9 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
         "asyncio.run(build(work))\n"
         "print('BUILD: done ->', work, flush=True)\n"
     )
-    jobs = [Job("build", kind="python", code=build_code, timeout=3600)]
+    tok = os.environ.get("GITHUB_TOKEN", "")
+    jobs = [Job("build", kind="python", code=build_code, timeout=3600,
+                env={"GITHUB_TOKEN": tok})]
     for tag, f in outputs:
         jobs.append(Job(f"publish-{tag}", kind="file", action="put",
                         src=f"evm/{f}", dst=f"ghcr.io/{repo}:{tag}",
