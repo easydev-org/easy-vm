@@ -31,5 +31,9 @@ class AsyncEasyVM(Hypervisor):
     def __init__(self, daemon_url: str, *, work: str = "/tmp/easyhv", daemon_work: str | None = None,
                  binary: str | None = None, **kw):
         b = binary or os.environ.get("EASY_HYPERVISOR") or "/usr/local/bin/easy-hypervisor"
-        super().__init__(daemon_url, binary=b, work=work, **kw)
+        # the daemon is gone: IGNORE the builder's daemon_url (it is the old "http://daemon:8080",
+        # which is unresolvable here and made easy-hypervisor's serve try to bind "daemon:8080").
+        # easy-hypervisor serve listens on a LOCAL address we own.
+        local = os.environ.get("EASYHV_LISTEN") or "127.0.0.1:18080"
+        super().__init__("http://" + local, binary=b, work=work, **kw)
         self.daemon_work = daemon_work
