@@ -41,7 +41,7 @@ from __future__ import annotations
 import pathlib
 import re
 
-from easyvm.rootfs import chroot, log
+from easyvm.rootfs import BuildError, chroot, log
 
 # THE PASSWORD EVERY DISK IN THIS TREE USES, AND BOTH ACCOUNTS GET IT.
 #
@@ -777,7 +777,8 @@ def fetch_tarball(url: str, dest: pathlib.Path, *, attempts: int = 3) -> pathlib
 LXC_IMAGES = "https://images.linuxcontainers.org/images"
 
 
-def lxc_rootfs_url(distro: str, release: str, arch: str = "amd64", variant: str = "default") -> str:
+def lxc_rootfs_url(distro: str, release: str, arch: str = "amd64", variant: str = "default",
+                   filename: str = "rootfs.tar.xz") -> str:
     """The `rootfs.tar.xz` of the NEWEST build of a linuxcontainers.org image.
 
     = WHY THIS EXISTS ==================================================================
@@ -824,7 +825,7 @@ def lxc_rootfs_url(distro: str, release: str, arch: str = "amd64", variant: str 
                          "no dated build directory under %s (page had %d bytes)"
                          % (base, len(page)))
     build = builds[-1]
-    url = "%s%s/rootfs.tar.xz" % (base, build)
+    url = "%s%s/%s" % (base, build, filename)
     log("lxc: %s/%s newest build is %s" % (distro, release, build.replace("%3A", ":")))
     return url
 

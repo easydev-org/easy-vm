@@ -113,6 +113,7 @@ DISTRIBUTIONS = {
         # "current" channel - releases are versioned). This replaces the old `nix build` flow that
         # needed `nix` installed on the build host. release 26.11 is the current stable stream.
         "lxc": {"distro": "nixos", "release": "26.11"},
+        "lxc_rootfs": "squashfs",   # NixOS publishes rootfs.squashfs, not rootfs.tar.xz
         "prefix": "nixos",
         # The LXC NixOS tree already carries a working system + sshd. Extra tools via nix-env are
         # avoided here: the bootstrap must not depend on channels. kmod/e2fsprogs are usually present;

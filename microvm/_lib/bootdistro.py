@@ -109,8 +109,25 @@ def unpack_source(work: pathlib.Path, distro: str, spec: dict) -> pathlib.Path:
     if tree.exists():
         import shutil
         shutil.rmtree(tree)
-    image = work / "rootfs.tar"
     lxc = spec["lxc"]
+    if spec.get("lxc_rootfs") == "squashfs":
+        # Some LXC images publish NO rootfs.tar.xz - NixOS ships disk.qcow2/rootfs.squashfs/incus.tar.xz
+        # only. Fetch rootfs.squashfs and unpack it (unsquashfs) into a plain tree (full /nix/store +
+        # /sbin/init). Same downstream: disk build -> boot -> configure over the agent.
+        import shutil
+        import subprocess
+        url = lxc_rootfs_url(lxc["distro"], lxc["release"], variant=lxc.get("variant", "default"),
+                             filename="rootfs.squashfs")
+        sq = work / "rootfs.squashfs"
+        if sq.exists():
+            sq.unlink()
+        fetch_tarball(url, sq)
+        if shutil.which("unsquashfs") is None:
+            raise SystemExit("unsquashfs (squashfs-tools) is required for the NixOS tree")
+        subprocess.run(["unsquashfs", "-q", "-f", "-d", str(tree), str(sq)], check=True)
+        say("unpacked %s/%s (squashfs) into %s" % (lxc["distro"], lxc["release"], tree))
+        return tree
+    image = work / "rootfs.tar"
     url = lxc_rootfs_url(lxc["distro"], lxc["release"], variant=lxc.get("variant", "default"))
     # = ALWAYS FETCH THE NEWEST UPSTREAM TREE, NEVER A STALE CACHED ONE =====================
     #
