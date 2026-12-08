@@ -497,6 +497,31 @@ def main() -> int:
     root = work / "root"
     root.mkdir(parents=True, exist_ok=True)
 
+    # = THE KERNEL IS A SEPARATE PUBLISHED ARTIFACT, FETCH IT HERE =====================
+    #
+    # `-kernel freebsd-kern.bin` must point at a REAL file under work, or qemu silently starts with
+    # no kernel (console.log stays EMPTY, size 0 - the guest "never answers"). The prepared kernel is
+    # published as easyvm-microvm:freebsd-kern.bin; prepare runs as its own job and does not otherwise
+    # have it, so pull it here (our SDK, no docker).
+    _kernel = work / "freebsd-kern.bin"
+    if not _kernel.exists() or _kernel.stat().st_size == 0:
+        import subprocess as _sp
+        src = (
+            "import asyncio, os, sys\n"
+            "from gharunner.oci import Ref, OCIRegistry\n"
+            "dst=sys.argv[1]\n"
+            "async def m():\n"
+            "    async with OCIRegistry('ghcr.io','x-access-token',os.environ.get('GITHUB_TOKEN','')) as r:\n"
+            "        await r.pull_to(Ref('ghcr.io','easydev-org/easyvm-microvm','freebsd-kern.bin'),"
+            " os.path.dirname(dst), expected_name='freebsd-kern.bin')\n"
+            "asyncio.run(m())\n"
+        )
+        say("fetch freebsd-kern.bin (published kernel) from ghcr")
+        rr = _sp.run([sys.executable, "-c", src, str(_kernel)], capture_output=True, text=True)
+        if rr.returncode != 0 or not _kernel.exists():
+            raise SystemExit("freebsd: could not fetch freebsd-kern.bin:\n%s\n%s"
+                             % (rr.stdout[-800:], rr.stderr[-800:]))
+
     # --- 1. the sets -----------------------------------------------------------------
     if not (root / "sbin/init").exists():
         for name, _mb in SETS:

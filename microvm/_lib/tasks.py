@@ -150,8 +150,18 @@ def smoke_task(distro: str, outputs, smoke: dict, *, os_name: str = "ubuntu-late
     # repo (easy-vm has no kernel tag yet), so it is pulled from there until we publish one here.
     KERNEL_REPO = "easydev-org/easyvm-microvm"
     want = [(t, f"ghcr.io/{repo}:{t}") for t, _ in outputs]
-    if any("microvm-bzImage" in str(a) for a in smoke.get("args", [])) and not any(t == "microvm-bzImage" for t, _ in want):
-        want.append(("microvm-bzImage", f"ghcr.io/{KERNEL_REPO}:microvm-bzImage"))
+    # Kernel FILES already produced by an OUTPUT (e.g. netbsd-MICROVM comes from
+    # rootfs-netbsd-minimal-MICROVM) so we do not pull it twice.
+    have_files = {f for _t, f in outputs}
+    # BSD kernels are NOT always in this guest's OUTPUTS (freebsd publishes only the disk). The kernel
+    # named in `-kernel` is pulled from the legacy repo so the smoke boot has it. Linux uses the shared
+    # microvm-bzImage; the BSDs each name their own kernel in the args.
+    for kern in ("microvm-bzImage", "freebsd-kern.bin", "netbsd-MICROVM"):
+        if kern in have_files:
+            continue
+        if any(kern in str(a) for a in smoke.get("args", [])):
+            want.append((kern, f"ghcr.io/{KERNEL_REPO}:{kern}"))
+            have_files.add(kern)
     pulls = [Job(f"pull-{tag}", kind="file", action="get",
                  src=ref, dst="evm", token_env="GITHUB_TOKEN")
              for tag, ref in want]
