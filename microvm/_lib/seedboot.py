@@ -670,14 +670,26 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
     wants = tree / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     # networkd may live under /usr/lib or /lib depending on the distribution; enable it wherever it is.
-    # systemd-resolved is deliberately NOT enabled - see above.
+    # NixOS keeps units ONLY under /nix/store (<hash>-unit-systemd-networkd.service). Search all three.
     for unit in ("systemd-networkd.service", "systemd-networkd.socket"):
+        found = None
         for base in ("/usr/lib/systemd/system/", "/lib/systemd/system/"):
             if (tree / base / unit).exists():
-                link = wants / unit
-                if not (link.exists() or link.is_symlink()):
-                    link.symlink_to(base + unit)
+                found = base + unit
                 break
+        if found is None:
+            # NixOS: the store entry for a single unit file IS `<hash>-unit-systemd-networkd.service`
+            # (a FILE). Locate it by suffix and link to that absolute store path.
+            store = tree / "nix" / "store"
+            if store.is_dir():
+                for entry in sorted(store.iterdir()):
+                    if entry.name.endswith("-" + unit) and entry.is_file():
+                        found = "/nix/store/" + entry.name
+                        break
+        if found:
+            link = wants / unit
+            if not (link.exists() or link.is_symlink()):
+                link.symlink_to(found)
 
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path, *, tree: pathlib.Path, disk: str, args: list[str],

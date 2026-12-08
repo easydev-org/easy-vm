@@ -87,6 +87,70 @@ def _write(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
     path.chmod(mode)
 
 
+def _find_in_store(tree: pathlib.Path, glob_pat: str, rel: str) -> str | None:
+    """Find an executable inside a NixOS `/nix/store` tree, WITHOUT hardcoding a store hash.
+
+    NixOS is NOT FHS: there is no `/bin/sh`, no `/sbin/ip`. Every tool lives at
+    `/nix/store/<hash>-<pkg>/bin/<name>`. `glob_pat` matches the store entry (e.g. `*bash-*`), `rel`
+    is the path under it (e.g. `bin/bash`). Returns the ABSOLUTE path as it will appear inside the
+    guest, or None. Only used when the plain FHS tool is missing (i.e. on NixOS).
+    """
+    store = tree / "nix" / "store"
+    if not store.is_dir():
+        return None
+    for entry in sorted(store.iterdir()):
+        if not entry.is_dir():
+            continue
+        name = entry.name.split("-", 1)[-1] if "-" in entry.name else entry.name
+        import fnmatch
+        if fnmatch.fnmatch(name, glob_pat) or fnmatch.fnmatch(entry.name, glob_pat):
+            cand = entry / rel
+            if cand.exists():
+                return "/nix/store/%s/%s" % (entry.name, rel)
+    return None
+
+
+def _agent_unit(tree: pathlib.Path, env: str) -> str:
+    """The systemd unit for easyvm-agent, portable across FHS (debian/ubuntu/...) and NixOS.
+
+    NixOS has NO `/bin/sh` and NO `/sbin/ip`; the old ExecStartPre `sh -c '...ip...'` failed with
+    status 127 and the agent never started (the whole build then hung, then failed). On NixOS we
+    resolve bash and ip from the store at INJECT time; if either is missing the pre is omitted and the
+    static address is left to networkd (whose unit is enabled separately). On FHS guests nothing
+    changes.
+    """
+    has_binsh = (tree / "bin" / "sh").exists() or (tree / "usr" / "bin" / "sh").exists()
+    if has_binsh:
+        pre = ("ExecStartPre=/bin/sh -c 'IP=$(command -v ip || echo /sbin/ip); "
+               "for i in /sys/class/net/*; do n=$(basename $i); [ $n = lo ] && continue; "
+               "$IP link set $n up 2>/dev/null; "
+               "$IP addr add 172.30.0.2/24 dev $n 2>/dev/null; "
+               "$IP route add default via 172.30.0.1 dev $n 2>/dev/null; done'\n")
+    else:
+        # NixOS: absolute store paths, discovered at inject time.
+        bash = _find_in_store(tree, "*bash-*", "bin/bash") or _find_in_store(tree, "*bash*", "bin/bash")
+        ip = _find_in_store(tree, "*iproute2*", "bin/ip")
+        pre = ""
+        if bash and ip:
+            pre = ("ExecStartPre=%s -c 'for i in /sys/class/net/*; do n=$(basename $i); "
+                   "[ $n = lo ] && continue; %s link set $n up 2>/dev/null; "
+                   "%s addr add 172.30.0.2/24 dev $n 2>/dev/null; "
+                   "%s route add default via 172.30.0.1 dev $n 2>/dev/null; done'\n"
+                   % (bash, ip, ip, ip))
+        # If bash/ip are not in the store, omit the pre entirely: the networkd unit (enabled in
+        # ensure_network) is then the ONLY address source. This never breaks FHS guests.
+    return (
+        "[Unit]\nDescription=easyvm-agent - HTTP agent for host-side disk editing\n"
+        "After=network.target\n\n"
+        "[Service]\n# ROOT, ALWAYS: mount/mkfs/newfs/zpool/chroot on the target disk\n"
+        "User=root\nEnvironment=%s\n"
+        # BRING UP THE FIXED ADDRESS BEFORE STARTING (FHS) - on NixOS this becomes an absolute-path
+        # pre, or is omitted (networkd handles it). See _agent_unit.
+        "%s"
+        "ExecStart=%s -connect %s\nRestart=always\nRestartSec=1\n\n"
+        "[Install]\nWantedBy=multi-user.target\n" % (env, pre, AGENT_INSTALL, AGENT_CONNECT))
+
+
 def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
            token: str = "", port: int = AGENT_GUEST_PORT) -> None:
     """Copy the agent binary into `tree` and install a unit/rc that starts it AS ROOT at boot.
@@ -104,17 +168,7 @@ def inject(tree: pathlib.Path, *, family: str, binary: pathlib.Path,
     env = "AGENT_TOKEN=%s AGENT_PORT=%d" % (token, port)
 
     if family == "systemd":
-        unit = (
-            "[Unit]\nDescription=easyvm-agent - HTTP agent for host-side disk editing\n"
-            "After=network.target\n\n"
-            "[Service]\n# ROOT, ALWAYS: mount/mkfs/newfs/zpool/chroot on the target disk\n"
-            "User=root\nEnvironment=%s\n"
-            # BRING UP THE FIXED ADDRESS BEFORE STARTING: the host dials 172.30.0.2:47590, and
-            # networkd does not always apply the static file on these minimal roots (MEASURED on
-            # opensuse). Setting it here (root, idempotent) removes the dependence on networkd/DHCP.
-            "ExecStartPre=/bin/sh -c 'IP=$(command -v ip || echo /sbin/ip); for i in /sys/class/net/*; do n=$(basename $i); [ $n = lo ] && continue; $IP link set $n up 2>/dev/null; $IP addr add 172.30.0.2/24 dev $n 2>/dev/null; $IP route add default via 172.30.0.1 dev $n 2>/dev/null; done'\n"
-            "ExecStart=%s -connect %s\nRestart=always\nRestartSec=1\n\n"
-            "[Install]\nWantedBy=multi-user.target\n" % (env, AGENT_INSTALL, AGENT_CONNECT))
+        unit = _agent_unit(tree, env)
         # THE UNIT GOES UNDER /etc/systemd/system - THE CANONICAL, ALWAYS-HONORED LOCATION =====
         #
         # MEASURED on debian-minimal 68013e3: the unit placed under
