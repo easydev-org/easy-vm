@@ -200,6 +200,22 @@ def build(work: pathlib.Path) -> None:
     # `/dev/MAKEDEV` itself still ships in the etc set, and the kernel uses it.
     configure_guest(root, family="bsd", distro="netbsd", session="0")
 
+    # = init NEEDS MAKEDEV TO CREATE /dev/console BEFORE ANYTHING ELSE ====================
+    #
+    # MEASURED: the guest mounts the root (root on ld0a ffs) then `panic: init died (signal 0,
+    # exit 11)` with NO banner. NetBSD init's create_devices() runs `MAKEDEV -MM init` in /dev and, if
+    # /dev/console still does not exist, `_exit(11)`. It looks for the script at ./MAKEDEV (/dev/MAKEDEV)
+    # OR /etc/MAKEDEV. The `etc` set ships it at dev/MAKEDEV - but `_tar_tree` excludes `./dev/*` (to
+    # drop stale DEVICE NODES), which ALSO drops this plain SCRIPT, so init finds no MAKEDEV and dies.
+    # Put a copy at /etc/MAKEDEV (init's fallback path, and /etc is not excluded by the tar).
+    _mk = root / "dev" / "MAKEDEV"
+    if _mk.exists() and not (root / "etc" / "MAKEDEV").exists():
+        (root / "etc" / "MAKEDEV").write_bytes(_mk.read_bytes())
+        (root / "etc" / "MAKEDEV").chmod(0o755)
+        log("  installed /etc/MAKEDEV (copy of /dev/MAKEDEV) - init's MAKEDEV fallback")
+    elif not _mk.exists():
+        log("  WARNING: no /dev/MAKEDEV in the tree")
+
     # = DIAGNOSE THE USERLAND BEFORE BOOTING ============================================
     #
     # MEASURED: with the cross-compiled MICROVM kernel the root now mounts (`root on ld0a ffs`) but
@@ -207,7 +223,7 @@ def build(work: pathlib.Path) -> None:
     # runs. That is either (a) no usable /sbin/init in the tree, or (b) /etc/rc missing. Print the
     # facts (and refuse an obviously-empty tree) so a boot failure names itself instead of a bare panic.
     import os as _os
-    for rel in ("sbin/init", "sbin/rc", "etc/rc", "etc/rc.d"):
+    for rel in ("sbin/init", "etc/rc", "etc/MAKEDEV", "dev/MAKEDEV", "etc/rc.d"):
         p = root / rel
         if p.is_symlink():
             log("  userland: %s -> %s (%s)" % (rel, os.readlink(p),
