@@ -524,15 +524,15 @@ def main() -> int:
               user=os.environ.get("EASYVM_USER", "vmuser"),
               password=os.environ.get("EASYVM_PASSWORD", "admin1"))
 
-    # --- 3. the disk: BUILT BY A FREEBSD APPLIANCE, CONFIGURED OVER easyvm-agent ----
-    # = NO HOST makefs ANY MORE =========================================================
+    # --- 3. the disk: WRITTEN BY THE FREEBDS TOOLCHAIN `makefs` (SBLOCK_UFS2), BOOTED ONCE ------
+    # = NO FREEBDS APPLIANCE NEEDED =====================================================
     #
-    # The old flow wrote the UFS2 image with the FreeBSD toolchain's `makefs` and booted a fetched
-    # `easyvm-bootstrap.sh` that powered the guest off - which left the UFS DIRTY (`Mounting root
-    # filesystem rw failed, fsck: Operation not permitted` on the next boot). Now, exactly as the
-    # Linux legs: `.github/fsmod_make.py` runs INSIDE `easyfsmod:freebsd` (FreeBSD's own `newfs -U`
-    # UFS2 on a 128 GiB sparse target, then `mount` + `tar -xf` the tree), and the guest is booted ONCE
-    # with easyvm-agent as its hook; the host drives `pwd_mkdb`/`ssh-keygen`/`sshd` over HTTP.
+    # FreeBSD needs its UFS2 superblock at SBLOCK_UFS2 (0x10000), which ONLY FreeBSD's own bootstrap
+    # `makefs` writes (Debian's package lays it at 0x2000). The easyfsmod "freebsd appliance" that used
+    # to do this is not published on this runner, so we write the FFS image with the toolchain makefs
+    # (built by `freebsd-toolchain.py`, shared with netbsd) - exactly the older flow - then boot it ONCE
+    # and configure it over easyvm-agent (so the UFS is left CLEAN by a graceful /shutdown, not the old
+    # "power off mid-write" that dirtied it).
     import agentboot
     import agentdisk
 
@@ -540,7 +540,18 @@ def main() -> int:
     binary = agentboot.agent_binary(work, os_name="freebsd")
     agentboot.inject(root, family=family, binary=binary)
 
+    makefs = _freebsd_makefs(work)
+    if makefs is None:
+        raise BuildError("freebsd-makefs",
+                         "no FreeBSD toolchain makefs under %s/freebsd-obj/**/legacy/bin/makefs. Build it "
+                         "with freebsd-toolchain.py (the same artifact netbsd shares)." % work)
     raw = work / (PREFIX + ".raw")
+    # SMALL FFS (makefs writes zeros in full), padded SPARSE to 128 GiB afterwards; the guest grows the
+    # filesystem on first boot (resize_ffs / growfs).
+    run([makefs, "-t", "ffs", "-s", MAKEFS_SIZE, "-f", "80000", "-o", "version=2",
+         str(raw), str(root)], step="makefs (toolchain, UFS2, SBLOCK_UFS2)")
+    _check_ufs2_superblock(raw)
+
     daemon_url = os.environ.get("EASYVM_HTTP", "http://daemon:8080")
     vm = AsyncEasyVM(daemon_url, work=str(work),
                      daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
@@ -560,7 +571,10 @@ def main() -> int:
             "-append", "console=comconsole vfs.root.mountfrom=ufs:/dev/vtbd0",
         ],
         fs="ufs2", size_gib=DISK_GIB, boot_marker="Copyright",
-        steps=agentdisk.bsd_bootstrap_steps()))
+        steps=agentdisk.bsd_bootstrap_steps(), make_disk=False))
+
+    # PAD the small FFS to the full 128 GiB disk, SPARSELY (the guest resize_ffs-es it on first boot).
+    seedboot.sparse_ufs_disk(raw, final_gib=DISK_GIB)
 
     # PUBLISH THE SPARSE RAW AS A ZSTD STREAM (as every Linux builder does): `push` sends the APPARENT
     # size and a sparse FFS is mostly holes; `oci.pull` turns `*.zst` back into the plain disk.

@@ -68,6 +68,8 @@ def build_plan() -> Plan:
                                             for t in _tasks_of(d)])
     plan.preset("microvm.arch", [t for d in arch for t in _tasks_of(d)])
     plan.preset("microvm.bsd", [t for d in bsd for t in _tasks_of(d)])
+    plan.preset("microvm.smoke-only.bsd",
+                [t for d in bsd for t in _tasks_of(d) if t.endswith("-smoke")], no_deps=True)
     plan.preset("microvm.tiny", [t for d in tiny for t in _tasks_of(d)])
 
     plan.preset("hello", ["hello-publish"])
@@ -75,6 +77,9 @@ def build_plan() -> Plan:
     # each individual guest is also a preset: microvm.<distro> = that guest's two Tasks
     for d in distros():
         plan.preset(f"microvm.{d}", _tasks_of(d))
+        # per-guest smoke-only: boot this guest's ALREADY-PUBLISHED disk, skip prepare
+        plan.preset(f"microvm.smoke-only.{d}",
+                    [t for t in _tasks_of(d) if t.endswith("-smoke")], no_deps=True)
     return plan
 
 
