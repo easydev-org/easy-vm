@@ -103,10 +103,32 @@ def build(work: pathlib.Path) -> None:
     _ = None  # (the branch below keeps its own comment)
     kernel = work / "netbsd-MICROVM"
     if not kernel.exists():
-        gz = fetch(base + "/kernel/netbsd-MICROVM.gz", work / "netbsd-MICROVM.gz")
-        kernel.write_bytes(lzma.decompress(gz.read_bytes()) if gz.suffix == ".xz"
-                           else _gunzip(gz))
-        gz.unlink(missing_ok=True)
+        # = USE THE CROSS-COMPILED KERNEL (with virtio-mmio), NOT THE MIRROR'S GENERIC ONE =========
+        #
+        # MEASURED: the mirror's `netbsd-MICROVM.gz` boots but does NOT attach virtio-mmio, so the
+        # guest never sees its disk (or NIC): console shows only `pv0 at mainbus0` and then
+        # `boot device: <unknown>` / `unknown device major 0xffff...` forever. The kernel built by
+        # `netbsd-kernel.py` (sys/arch/amd64/conf/MICROVM) HAS the virtio bus and is published as
+        # easyvm-microvm:netbsd-MICROVM. Pull THAT first; only fall back to the mirror if it is absent.
+        import subprocess as _sp
+        _src = (
+            "import asyncio, os, sys\n"
+            "from gharunner.oci import Ref, OCIRegistry\n"
+            "async def m():\n"
+            "    async with OCIRegistry('ghcr.io','x-access-token',os.environ.get('GITHUB_TOKEN','')) as r:\n"
+            "        await r.pull_to(Ref('ghcr.io','easydev-org/easyvm-microvm','netbsd-MICROVM'),"
+            " sys.argv[1], expected_name='netbsd-MICROVM')\n"
+            "asyncio.run(m())\n"
+        )
+        _r = _sp.run([sys.executable, "-c", _src, str(kernel.parent)], capture_output=True, text=True)
+        if _r.returncode != 0 or not kernel.exists():
+            say("no published netbsd-MICROVM; mirror kernel (may lack virtio) as a last resort")
+            gz = fetch(base + "/kernel/netbsd-MICROVM.gz", work / "netbsd-MICROVM.gz")
+            kernel.write_bytes(lzma.decompress(gz.read_bytes()) if gz.suffix == ".xz"
+                               else _gunzip(gz))
+            gz.unlink(missing_ok=True)
+        else:
+            say("using the published cross-compiled netbsd-MICROVM (has virtio-mmio)")
 
     # 2. THE SETS. base + etc is a complete userland: /sbin/init, /bin/sh, /etc/rc, sshd.
     root.mkdir(parents=True, exist_ok=True)
