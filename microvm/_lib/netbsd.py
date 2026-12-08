@@ -200,6 +200,29 @@ def build(work: pathlib.Path) -> None:
     # `/dev/MAKEDEV` itself still ships in the etc set, and the kernel uses it.
     configure_guest(root, family="bsd", distro="netbsd", session="0")
 
+    # = DIAGNOSE THE USERLAND BEFORE BOOTING ============================================
+    #
+    # MEASURED: with the cross-compiled MICROVM kernel the root now mounts (`root on ld0a ffs`) but
+    # init dies at once ('init died (signal 0, exit 11)') with NO banner - i.e. before /etc/rc ever
+    # runs. That is either (a) no usable /sbin/init in the tree, or (b) /etc/rc missing. Print the
+    # facts (and refuse an obviously-empty tree) so a boot failure names itself instead of a bare panic.
+    import os as _os
+    for rel in ("sbin/init", "sbin/rc", "etc/rc", "etc/rc.d"):
+        p = root / rel
+        if p.is_symlink():
+            log("  userland: %s -> %s (%s)" % (rel, os.readlink(p),
+                "BROKEN" if not p.exists() else "ok"))
+        elif p.exists():
+            kind = "dir" if p.is_dir() else ("file %d bytes, exec=%s"
+                                             % (p.stat().st_size, os.access(p, _os.X_OK)))
+            log("  userland: %s %s" % (rel, kind))
+        else:
+            log("  userland: %s MISSING" % rel)
+    for need in ("sbin/init", "etc/rc"):
+        if not (root / need).exists():
+            raise SystemExit("netbsd: %s is missing from the tree - the sets did not unpack a "
+                             "bootable userland" % need)
+
     # 3. THE DISK. NO INITRAMFS - the kernel mounts the disk directly, which is why this artifact
     #    has two files rather than three.
     # = THE DISK IS FFS, WHICH IS NETBSD'S OWN FILESYSTEM =============================
