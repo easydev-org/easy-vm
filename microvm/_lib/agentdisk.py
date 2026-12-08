@@ -251,6 +251,34 @@ def bsd_bootstrap_steps(*, hostname: str = "easyvm-bsd") -> list[str]:
     ]
 
 
+def _guest_path_prefix(tree: pathlib.Path, spec: dict) -> str:
+    """The PATH prefix a guest needs so its OWN tools resolve, or "" (FHS guests need none).
+
+    NixOS (and any non-FHS root) has no /bin/sh and no coreutils on PATH; every tool is under
+    /nix/store/<hash>-nixos-system-<...>/sw/bin. The hash differs per build, so we find it from the
+    tree by glob. Returns a colon-joined list of bin dirs that exist IN THE TREE.
+    """
+    # Only non-FHS trees need it. If /bin/sh exists, the guest is a normal FHS root (debian, ...).
+    if (tree / "bin" / "sh").exists() or (tree / "usr" / "bin" / "sh").exists():
+        return ""
+    store = tree / "nix" / "store"
+    if not store.is_dir():
+        return ""
+    bins: list[str] = []
+    for entry in sorted(store.iterdir()):
+        name = entry.name
+        # <hash>-nixos-system-<...>/sw/bin  and  <hash>-system-path/bin are the two profile shapes.
+        if "-nixos-system-" in name:
+            if (entry / "sw" / "bin").is_dir():
+                bins.append("/nix/store/%s/sw/bin" % name)
+        elif name.endswith("-system-path"):
+            if (entry / "bin").is_dir():
+                bins.append("/nix/store/%s/bin" % name)
+    # /run/current-system/sw/bin is where the running system always exposes them too.
+    bins.append("/run/current-system/sw/bin")
+    return ":".join(bins) if bins else ""
+
+
 def bootstrap_steps(distro: str, spec: dict) -> list[str]:
     """The guest commands to run after boot, split from `bootdistro.bootstrap_script`.
 
@@ -305,6 +333,18 @@ async def build_and_boot(vm, work: pathlib.Path, *, daemon_url: str, tree: pathl
     await _wait_agent(vm, console=work / "console.log")
 
     steps = steps if steps is not None else bootstrap_steps(distro, spec)
+    # = NIXOS HAS NO FHS PATH: PREFIX THE SYSTEM-PATH BIN ON EVERY STEP ======================
+    #
+    # MEASURED on NixOS 26.11 (agent boot OK, network OK): every bootstrap command failed 127 -
+    # `/usr/bin/true: No such file or directory`, `sleep: command not found`, `useradd`, `mkdir`,
+    # `touch`, `sync` all missing - because the agent runs the step via /bin/sh with a PATH that does
+    # not include the NixOS system profile. NixOS puts every tool at
+    # /nix/store/<hash>-nixos-system-<...>/sw/bin (a 624-entry profile: coreutils, shadow, iproute2,
+    # ...). Probe THAT exact path from the tree (the hash differs per build) and export it on each
+    # step, plus /run/current-system/sw/bin, so the guest's own mkdir/useradd resolve.
+    path_prefix = _guest_path_prefix(tree, spec)
+    if path_prefix:
+        steps = ["export PATH=%s:$PATH; " % path_prefix + s for s in steps]
     for i, line in enumerate(steps, 1):
         say("bootstrap %d/%d" % (i, len(steps)))
         await _agent_exec(vm, line)

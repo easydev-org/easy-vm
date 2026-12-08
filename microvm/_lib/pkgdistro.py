@@ -120,8 +120,9 @@ DISTRIBUTIONS = {
         # if a step needs them and they are missing, that surfaces in the install console.
         "packages": [],
         # NixOS is declarative; there is no apt/dnf-style bulk install. A no-op keeps the shared
-        # bootstrap_steps shape (it retries and tolerates a zero-package install).
-        "install": ["/usr/bin/true"],
+        # bootstrap_steps shape. Use the BARE name `true` (not /usr/bin/true): NixOS has no /usr/bin,
+        # and the bootstrap now exports the NixOS system PATH so `true`/coreutils resolve.
+        "install": ["true"],
         "kernel_glob": None,
     },
 
