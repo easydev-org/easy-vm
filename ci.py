@@ -42,6 +42,15 @@ def build_plan() -> Plan:
     # ---- presets: named groups you can dispatch by name ----
     plan.preset("microvm.all", [t for d in distros() for t in _tasks_of(d)])
 
+    # SMOKE-ONLY PRESETS: boot the ALREADY-PUBLISHED disk (from ghcr) WITHOUT re-running prepare. This
+    # is a property of the PRESET (no_deps=True), not a task-name suffix: `no_deps` tells the scheduler
+    # the prepare dependency is satisfied externally, so it is skipped.
+    plan.preset("microvm.smoke-only.linux-nodesktop",
+                [t for d in ["alpine-minimal", "arch-minimal", "debian-minimal", "fedora-minimal",
+                             "nixos-minimal", "opensuse-minimal", "ubuntu-minimal", "void-minimal",
+                             "void-musl-minimal"] if d in distros() for t in _tasks_of(d) if t.endswith("-smoke")],
+                no_deps=True)
+
     minimal = [d for d in distros() if d.endswith("-minimal") or d in
                ("alpine-minimal", "debian-minimal", "fedora-minimal", "nixos-minimal",
                 "opensuse-minimal", "ubuntu-minimal", "void-minimal", "void-musl-minimal")]
@@ -72,15 +81,10 @@ def build_plan() -> Plan:
 async def main() -> int:
     plan = build_plan()
     print("guests:", len(distros()), "| presets:", sorted(plan.presets))
-    # SMOKE-ONLY dispatch: if the target(s) are `-smoke` Tasks (e.g. `microvm.debian-minimal` +
-    # env SMOKE_ONLY=1, or targets ending in `-smoke`), run them WITHOUT pulling their `-prepare`
-    # dependency. Use this when the disk is already published to ghcr and you only want to boot it.
-    import os
-    tgts = os.environ.get("GHA_TARGETS", "all")
-    no_deps = os.environ.get("SMOKE_ONLY", "") == "1" or (
-        tgts != "all" and all(t.strip().endswith("-smoke") for t in tgts.split(",") if t.strip()))
+    # no_deps is a PRESET property (e.g. microvm.smoke-only.* boot already-published disks and skip
+    # prepare). plan.run derives it from the selected preset; no target-name parsing here.
     async with AsyncOrchestrator.from_env() as o:      # GHA_CONTROL is set by the workflow
-        results = await plan.run(o, no_deps=no_deps)   # targets from GHA_TARGETS (all | preset | task)
+        results = await plan.run(o)                    # targets from GHA_TARGETS (all | preset | task)
     ok = True
     for name, tr in results.items():
         state = "SKIPPED" if tr.skipped else ("ok" if tr.ok else "FAILED")
