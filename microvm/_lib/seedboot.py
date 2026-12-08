@@ -334,11 +334,11 @@ WantedBy=multi-user.target
     else:
         _write(rcl, "#!/bin/sh\n" + runner_call + "\nexit 0\n", 0o755)
     # rc-local.service is shipped but only starts a target that wants it; enable it so it runs.
-    for base in ("/usr/lib/systemd/system/", "/lib/systemd/system/"):
+    for base in ("usr/lib/systemd/system", "lib/systemd/system"):
         if (tree / base / "rc-local.service").exists():
             rw = tree / "etc/systemd/system/multi-user.target.wants/rc-local.service"
             if not (rw.exists() or rw.is_symlink()):
-                rw.symlink_to(base + "rc-local.service")
+                rw.symlink_to("/" + base + "/rc-local.service")
             break
 
     # = A THIRD TRIGGER THAT DOES NOT DEPEND ON systemd AT ALL: A LOGIN SHELL =============
@@ -658,7 +658,7 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
         resolv.unlink()
     resolv.write_text("nameserver %s\n" % BRIDGE)
     # MASK systemd-resolved so nothing rewrites resolv.conf back to the 127.0.0.53 stub on boot.
-    for base in ("/usr/lib/systemd/system/", "/lib/systemd/system/"):
+    for base in ("usr/lib/systemd/system", "lib/systemd/system"):
         if (tree / base / "systemd-resolved.service").exists():
             mask = tree / "etc/systemd/system/systemd-resolved.service"
             mask.parent.mkdir(parents=True, exist_ok=True)  # NixOS squashfs /etc is minimal - no systemd/system dir
@@ -670,22 +670,34 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
     wants = tree / "etc/systemd/system/multi-user.target.wants"
     wants.mkdir(parents=True, exist_ok=True)
     # networkd may live under /usr/lib or /lib depending on the distribution; enable it wherever it is.
-    # NixOS keeps units ONLY under /nix/store (<hash>-unit-systemd-networkd.service). Search all three.
+    # NixOS keeps units ONLY under /nix/store (<hash>-unit-<name>/<name>). Search all three.
+    #
+    # NOTE: base paths are RELATIVE (no leading '/') so `tree / base` stays INSIDE the tree. A leading
+    # '/' makes pathlib DISCARD `tree` and test the HOST's filesystem - it "found" networkd on the CI
+    # host and wrote a dangling link to /usr/lib/... that does not exist in NixOS (which has no /usr).
     for unit in ("systemd-networkd.service", "systemd-networkd.socket"):
         found = None
-        for base in ("/usr/lib/systemd/system/", "/lib/systemd/system/"):
+        for base in ("usr/lib/systemd/system", "lib/systemd/system"):
             if (tree / base / unit).exists():
-                found = base + unit
+                found = "/" + base + "/" + unit
                 break
         if found is None:
-            # NixOS: the store entry for a single unit file IS `<hash>-unit-systemd-networkd.service`
-            # (a FILE). Locate it by suffix and link to that absolute store path.
+            # NixOS keeps a single unit in a store DIR: <hash>-unit-systemd-networkd.service/
+            # systemd-networkd.service (the unit file is INSIDE the dir). Link to the file; fall back
+            # to a bare store FILE with that name if the layout ever changes.
             store = tree / "nix" / "store"
             if store.is_dir():
                 for entry in sorted(store.iterdir()):
-                    if entry.name.endswith("-" + unit) and entry.is_file():
-                        found = "/nix/store/" + entry.name
-                        break
+                    if entry.is_dir() and entry.name.endswith("-" + unit):
+                        inner = entry / unit
+                        if inner.exists():
+                            found = "/nix/store/%s/%s" % (entry.name, unit)
+                            break
+                if found is None:
+                    for entry in sorted(store.iterdir()):
+                        if entry.name.endswith("-" + unit) and entry.is_file():
+                            found = "/nix/store/" + entry.name
+                            break
         if found:
             link = wants / unit
             if not (link.exists() or link.is_symlink()):

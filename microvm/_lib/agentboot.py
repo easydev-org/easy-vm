@@ -132,8 +132,8 @@ def _agent_unit(tree: pathlib.Path, env: str) -> str:
         ip = _find_in_store(tree, "*iproute2*", "bin/ip")
         pre = ""
         if bash and ip:
-            pre = ("ExecStartPre=%s -c 'for i in /sys/class/net/*; do n=$(basename $i); "
-                   "[ $n = lo ] && continue; %s link set $n up 2>/dev/null; "
+            pre = ("ExecStartPre=-%s -c 'for i in /sys/class/net/*; do n=${i##*/}; "
+                   "[ \"$n\" = lo ] && continue; %s link set $n up 2>/dev/null; "
                    "%s addr add 172.30.0.2/24 dev $n 2>/dev/null; "
                    "%s route add default via 172.30.0.1 dev $n 2>/dev/null; done'\n"
                    % (bash, ip, ip, ip))
