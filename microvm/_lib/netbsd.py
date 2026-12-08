@@ -122,13 +122,13 @@ def build(work: pathlib.Path) -> None:
         )
         _r = _sp.run([sys.executable, "-c", _src, str(kernel.parent)], capture_output=True, text=True)
         if _r.returncode != 0 or not kernel.exists():
-            say("no published netbsd-MICROVM; mirror kernel (may lack virtio) as a last resort")
+            log("no published netbsd-MICROVM; mirror kernel (may lack virtio) as a last resort")
             gz = fetch(base + "/kernel/netbsd-MICROVM.gz", work / "netbsd-MICROVM.gz")
             kernel.write_bytes(lzma.decompress(gz.read_bytes()) if gz.suffix == ".xz"
                                else _gunzip(gz))
             gz.unlink(missing_ok=True)
         else:
-            say("using the published cross-compiled netbsd-MICROVM (has virtio-mmio)")
+            log("using the published cross-compiled netbsd-MICROVM (has virtio-mmio)")
 
     # 2. THE SETS. base + etc is a complete userland: /sbin/init, /bin/sh, /etc/rc, sshd.
     root.mkdir(parents=True, exist_ok=True)
