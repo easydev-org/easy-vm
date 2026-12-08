@@ -307,7 +307,7 @@ def build(work: pathlib.Path) -> None:
             "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
             "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
             "-kernel", kernel.name,
-            "-append", "root=ld0a console=com rw",
+            "-append", "root=/dev/ld0a console=com rw",
         ],
         fs="ufs2", size_gib=128, boot_marker="Copyright", steps=steps))
 
