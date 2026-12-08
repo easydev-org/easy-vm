@@ -72,8 +72,15 @@ def build_plan() -> Plan:
 async def main() -> int:
     plan = build_plan()
     print("guests:", len(distros()), "| presets:", sorted(plan.presets))
+    # SMOKE-ONLY dispatch: if the target(s) are `-smoke` Tasks (e.g. `microvm.debian-minimal` +
+    # env SMOKE_ONLY=1, or targets ending in `-smoke`), run them WITHOUT pulling their `-prepare`
+    # dependency. Use this when the disk is already published to ghcr and you only want to boot it.
+    import os
+    tgts = os.environ.get("GHA_TARGETS", "all")
+    no_deps = os.environ.get("SMOKE_ONLY", "") == "1" or (
+        tgts != "all" and all(t.strip().endswith("-smoke") for t in tgts.split(",") if t.strip()))
     async with AsyncOrchestrator.from_env() as o:      # GHA_CONTROL is set by the workflow
-        results = await plan.run(o)                    # targets from GHA_TARGETS (all | preset | task)
+        results = await plan.run(o, no_deps=no_deps)   # targets from GHA_TARGETS (all | preset | task)
     ok = True
     for name, tr in results.items():
         state = "SKIPPED" if tr.skipped else ("ok" if tr.ok else "FAILED")
