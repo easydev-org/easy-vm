@@ -108,6 +108,22 @@ DISTRIBUTIONS = {
     # per row like any other package - no special case. What musl-ness changes is the set of
     # binaries that will RUN: `guestcfg`'s helper calls into the tree use the guest's own shell and
     # coreutils, which exist for musl too.
+    "nixos": {
+        # NIXOS FROM LXC, like every other distro (there IS a published tree: nixos/<release>, no
+        # "current" channel - releases are versioned). This replaces the old `nix build` flow that
+        # needed `nix` installed on the build host. release 26.11 is the current stable stream.
+        "lxc": {"distro": "nixos", "release": "26.11"},
+        "prefix": "nixos",
+        # The LXC NixOS tree already carries a working system + sshd. Extra tools via nix-env are
+        # avoided here: the bootstrap must not depend on channels. kmod/e2fsprogs are usually present;
+        # if a step needs them and they are missing, that surfaces in the install console.
+        "packages": [],
+        # NixOS is declarative; there is no apt/dnf-style bulk install. A no-op keeps the shared
+        # bootstrap_steps shape (it retries and tolerates a zero-package install).
+        "install": ["/usr/bin/true"],
+        "kernel_glob": None,
+    },
+
     "arch": {
         # ARCH, via the SAME bootdistro reverse-agent path as every other row (replaces the old
         # archboot/seedboot + pacman-over-share flow: that guest curled its bootstrap from the share and
