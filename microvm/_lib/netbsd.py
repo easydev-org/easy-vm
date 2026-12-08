@@ -236,7 +236,7 @@ def build(work: pathlib.Path) -> None:
     asyncio.run(agentdisk.build_and_boot(
         vm, work, daemon_url=daemon_url, tree=root, disk=raw.name,
         distro="netbsd", spec={}, args=[
-            "-machine", "microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off",
+            "-machine", "microvm,accel=kvm,acpi=off,pic=off,rtc=on,pcie=off,graphics=off",
             "-cpu", "Skylake-Client-v4", "-smp", "2", "-m", "1024",
             "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
             "-device", "virtio-serial-device",
