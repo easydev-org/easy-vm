@@ -441,8 +441,14 @@ def _enable_sshd(root: pathlib.Path, family: str) -> None:
         # install boot `fsck` found a not-clean filesystem and answered `Automatic file system check
         # failed; help!`, aborting multiuser. A FFS written by `makefs` and cleanly unmounted needs no
         # pass-1 check - `pass 0` is the correct statement of that, and `rc` still mounts it.
-        _write(root, "etc/fstab", "/dev/ld0a\t/\tffs\trw\t0 0\n")
-        log("  /etc/fstab written (root on /dev/ld0a, ffs)")
+        # THE DEVICE NAME MUST MATCH WHAT THE KERNEL RECORDED FOR THE MOUNTED ROOT.
+        # MEASURED: with `-append root=ld0a` the kernel mounts root with mntfromname `ld0a` (no /dev/),
+        # so an fstab root line of `/dev/ld0a` makes mount_ffs's MNT_UPDATE remount fail with
+        # 'specified device does not match mounted device' - the root then stays READ-ONLY and rc drops
+        # to single-user ('Read-only file system' on /var). Using the SAME bare `ld0a` the boot used
+        # makes the remount succeed and root go rw.
+        _write(root, "etc/fstab", "ld0a\t/\tffs\trw\t0 0\n")
+        log("  /etc/fstab written (root on ld0a, ffs)")
 
         ttys = root / "etc/ttys"
         if ttys.exists():
