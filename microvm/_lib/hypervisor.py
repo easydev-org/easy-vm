@@ -469,8 +469,27 @@ async def run_smoke(work, smoke: dict, *, binary: str) -> None:
             print("console said %r" % wanted)
         await _a.sleep(float(smoke.get("settle", 10)))
         if smoke.get("agent_exec") and smoke.get("disk"):
-            code, out = await vm.exec_agent("id -un; uname -srm")
-            assert code == 0 and (out or "").strip(), "agent did not run: %r %r" % (code, out)
+            # = WAIT FOR THE AGENT, DON'T ONE-SHOT IT ==================================
+            #
+            # MEASURED on NixOS 26.11: the disk boots (`console said 'Linux version'`) and its agent
+            # DOES connect - but only after networkd/DHCP settles, which can take longer than the
+            # fixed `settle` on a slow guest. `prepare` already tolerates this by polling up to 600s;
+            # smoke exec'd ONCE right after settle and died with "the guest agent has not connected
+            # yet". Poll here too, with a budget, so a slow-but-healthy guest passes.
+            budget = float(smoke.get("agent_timeout", 180))
+            deadline = __import__("time").monotonic() + budget
+            code, out = 1, ""
+            last_err = ""
+            while __import__("time").monotonic() < deadline:
+                try:
+                    code, out = await vm.exec_agent("id -un; uname -srm")
+                    if code == 0 and (out or "").strip():
+                        break
+                except Exception as e:  # noqa: BLE001 - not connected yet
+                    last_err = "%s: %s" % (type(e).__name__, e)
+                await _a.sleep(3)
+            assert code == 0 and (out or "").strip(), \
+                "agent did not run: %r %r (last_err=%s)" % (code, out, last_err)
             print("agent ok:", (out or "").strip()[:120])
         if smoke.get("screenshot"):
             await vm.screenshot(str(work / "screen.png"))
