@@ -77,7 +77,7 @@ def prepare_task(distro: str, build, outputs, *, os_name: str = "ubuntu-latest")
         "# qemu direct on the host (easyfsmod Editor launches the appliance itself; no docker)\n"
         "subprocess.run(['sudo','apt-get','-qq','update'], check=False)\n"
         "subprocess.run(['sudo','apt-get','-y','-qq','install','--no-install-recommends',\n"
-        "                'qemu-system-x86','qemu-utils','e2fsprogs','zstd','dnsmasq','iproute2','squashfs-tools','makefs'], check=False)\n"
+        "                'qemu-system-x86','qemu-utils','e2fsprogs','zstd','dnsmasq','iproute2','squashfs-tools'], check=False)\n"
         "# download the newest successful easy-hypervisor build artifact. `gh run download` follows the\n"
         "# blob redirect WITH auth (urllib drops Authorization on cross-host redirect -> 401).\n"
         "import json, urllib.request as U\n"

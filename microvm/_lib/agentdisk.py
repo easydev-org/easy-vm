@@ -94,6 +94,53 @@ def _tar_tree(tree: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     return dest
 
 
+def _ensure_appliance(work: pathlib.Path, fs: str) -> None:
+    """Pull the easyfsmod appliance disk+kernel for `fs` into <work>/<family>/ (local, no docker).
+
+    easyfsmod's `appliance_paths` only reads LOCAL files (never ghcr): <work>/<family>/easyfsmod-<family>.raw
+    [+ .zst] and <work>/<family>/kernel. The debian appliance is baked into the runtime image, but the
+    BSD family (ufs/ufs2 -> appliance "freebsd") is NOT, so on a bare runner we fetch it here. Uses our
+    own SDK (gharunner.oci); the tags are the ones the easyfsmod `freebsd-image` workflow publishes.
+    """
+    family = {"ext4": "debian", "xfs": "debian", "btrfs": "debian",
+              "ufs": "freebsd", "ufs2": "freebsd", "zfs": "freebsd"}.get(fs.lower(), fs.lower())
+    dest = work / family
+    dest.mkdir(parents=True, exist_ok=True)
+    kern = dest / ("vmlinuz" if family == "debian" else "kernel")
+    rawz = dest / ("easyfsmod-%s.raw.zst" % family)
+    raw = dest / ("easyfsmod-%s.raw" % family)
+    if kern.exists() and (raw.exists() or rawz.exists()):
+        return
+    # Try the baked-runtime dir first; only fetch if truly absent.
+    envdir = os.environ.get("EASYFSMOD_APPLIANCE_DIR")
+    if envdir and (pathlib.Path(envdir) / family / ("vmlinuz" if family == "debian" else "kernel")).exists():
+        return
+    say("appliance: pulling easyfsmod-%s disk+kernel from ghcr into %s" % (family, dest))
+    src = r'''
+import asyncio, os, sys
+from gharunner.oci import Ref, OCIRegistry
+family, dest, token = sys.argv[1], sys.argv[2], os.environ.get("GITHUB_TOKEN", "")
+kern_name = "vmlinuz" if family == "debian" else "kernel"
+raw_name = "easyfsmod-%s.raw.zst" % family
+repo = "easydev-org/easyfsmod"
+async def main():
+    async with OCIRegistry("ghcr.io", "x-access-token", token) as reg:
+        await reg.pull_to(Ref("ghcr.io", repo, "easyfsmod-%s-kernel" % family), dest,
+                          expected_name=kern_name)
+        await reg.pull_to(Ref("ghcr.io", repo, "easyfsmod-%s-disk" % family), dest,
+                          expected_name=raw_name)
+        print("pulled kernel +", raw_name)
+asyncio.run(main())
+'''
+    r = subprocess.run([sys.executable, "-c", src, family, str(dest)], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("agentdisk: could not pull the %s appliance:\n%s\n%s"
+                         % (family, r.stdout[-1500:], r.stderr[-1500:]))
+    if not kern.exists() or not (raw.exists() or rawz.exists()):
+        raise SystemExit("agentdisk: %s appliance did not land as expected in %s: %s"
+                         % (family, dest, sorted(p.name for p in dest.iterdir())))
+
+
 def _make_disk(work: pathlib.Path, tree_tar: pathlib.Path, out: pathlib.Path, fs: str,
                size_gib: int) -> None:
     """Create + populate the target disk with easyfsmod's Editor, run LOCALLY (no docker, no daemon).
@@ -106,6 +153,9 @@ def _make_disk(work: pathlib.Path, tree_tar: pathlib.Path, out: pathlib.Path, fs
     here = pathlib.Path(__file__).resolve().parent
     script = here / "fsmod_make.py"
     say("easyfsmod (qemu direct, appliance from ghcr): fs=%s" % fs)
+    # The appliance's disk+kernel must be LOCAL (easyfsmod never fetches): baked for debian, fetched
+    # here for the bsd family (ufs2 -> freebsd) from the easyfsmod `freebsd-image` release tags.
+    _ensure_appliance(work, fs)
     # easyfsmod launches the appliance qemu with accel=kvm and REFUSES a TCG fallback; a non-root user
     # (uid 1001) cannot open /dev/kvm (root:kvm 660). Run the disk build AS ROOT (sudo -E keeps env),
     # so kvm is available without touching the device perms. STREAM output so its traceback is visible.
@@ -308,7 +358,7 @@ def bootstrap_steps(distro: str, spec: dict) -> list[str]:
 async def build_and_boot(vm, work: pathlib.Path, *, daemon_url: str, tree: pathlib.Path, disk: str,
                          distro: str, spec: dict, args: list[str], fs: str = "ext4",
                          size_gib: int = 128, boot_marker: str = "Linux version",
-                         steps: list[str] | None = None, make_disk: bool = True) -> None:
+                         steps: list[str] | None = None) -> None:
     """Populate the disk with the appliance, boot once, run the bootstrap over the agent.
 
     `args` is the qemu argv WITHOUT the disk drive (this adds it) - the caller keeps the machine type
@@ -316,15 +366,12 @@ async def build_and_boot(vm, work: pathlib.Path, *, daemon_url: str, tree: pathl
     `work`. `daemon_url` is used to drive easyvm-agent (the daemon proxies to the guest on the tap).
     `steps`, when given, replaces the Linux `bootstrap_steps` (used by the BSD builder, whose commands
     are its own: pwd_mkdb / ssh-keygen / sshd).
-    `make_disk=False`: the caller has ALREADY built `work/<disk>` (e.g. FreeBSD, whose FFS/UFS2 disk is
-    written by the FreeBSD toolchain `makefs`, not the easyfsmod appliance); skip the appliance step.
     """
     work = pathlib.Path(work)
     out = work / disk
-    if make_disk:
-        tree_tar = work / "tree.tar"
-        _tar_tree(tree, tree_tar)
-        _make_disk(work, tree_tar, out, fs, size_gib)
+    tree_tar = work / "tree.tar"
+    _tar_tree(tree, tree_tar)
+    _make_disk(work, tree_tar, out, fs, size_gib)
 
     # = BOOT ONCE, AND LET THE AGENT (already a FILE in the tree) CONFIGURE THE GUEST ==========
     #

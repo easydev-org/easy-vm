@@ -205,18 +205,11 @@ def build(work: pathlib.Path) -> None:
     # `makefs -t ffs` IS NETBSD'S OWN TOOL, ported to Debian as the `makefs` package, and it writes a
     # NATIVE FFS image from a directory with NO MOUNT - the same property `mke2fs -d` has.
     raw = work / "netbsd.raw"
-    # `makefs -t ffs` IS NETBSD'S OWN TOOL, ported to Debian as the `makefs` package, and it writes a
-    # NATIVE FFS image from a directory with NO MOUNT. For NETBSD specifically the Debian package is
-    # PERFECTLY FINE: NetBSD's UFS2 reader accepts the SBLOCK_UFS1 (0x2000) layout because NetBSD's own
-    # makefs is where that layout comes from - only FREEBDS insists on SBLOCK_UFS2 (0x10000). So prefer
-    # the FreeBSD toolchain makefs if present, but FALL BACK to the host `makefs` package (installed by
-    # the toolchain job); requiring the 30-minute toolchain build just to write a NetBSD FFS disk is
-    # what broke this leg.
-    makefs = _toolchain_makefs(work) or shutil.which("makefs")
+    makefs = _toolchain_makefs(work)
     if makefs is None:
-        raise BuildError("makefs", "no makefs: neither the FreeBSD toolchain under %s/freebsd-obj/**/"
-                                   "legacy/bin/makefs nor a host `makefs` (apt install makefs) is present."
-                                   % work)
+        raise BuildError("makefs", "no FreeBSD toolchain makefs under %s/freebsd-obj/**/legacy/bin/makefs. "
+                                   "Run .github/freebsd-toolchain.py --pull in this job; this builder does "
+                                   "not use a host `makefs` to write UFS2." % work)
     # = SMALL FFS, THEN A SPARSE 128 GiB DISK (`seedboot.sparse_ufs_disk`), GROWN BY THE GUEST ======
     #
     # makefs writes every zero of `-s` in full: `-s 8g` occupies 8.1 GiB, `-s 128g` would fill the CI
