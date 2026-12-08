@@ -204,114 +204,53 @@ def build(work: pathlib.Path) -> None:
     #
     # `makefs -t ffs` IS NETBSD'S OWN TOOL, ported to Debian as the `makefs` package, and it writes a
     # NATIVE FFS image from a directory with NO MOUNT - the same property `mke2fs -d` has.
-    raw = work / "netbsd.raw"
-    makefs = _toolchain_makefs(work)
-    if makefs is None:
-        raise BuildError("makefs", "no FreeBSD toolchain makefs under %s/freebsd-obj/**/legacy/bin/makefs. "
-                                   "Run .github/freebsd-toolchain.py --pull in this job; this builder does "
-                                   "not use a host `makefs` to write UFS2." % work)
-    # = SMALL FFS, THEN A SPARSE 128 GiB DISK (`seedboot.sparse_ufs_disk`), GROWN BY THE GUEST ======
+    # = THE DISK: MADE BY easyfsmod (the FreeBSD appliance's own newfs -U, UFS2) ==============
     #
-    # makefs writes every zero of `-s` in full: `-s 8g` occupies 8.1 GiB, `-s 128g` would fill the CI
-    # runner. So the image is 8 GiB here, and after the boot it is hole-digged and padded to 128 GiB
-    # sparse; the guest runs `resize_ffs`/`growfs` to fill it (see `seedboot.bsd_bootstrap_script`).
-    run([makefs, "-t", "ffs", "-s", "8g", "-f", "80000", "-o", "version=2",
-         str(raw), str(root)], step="makefs (toolchain, UFS2, 8g - padded sparse to 128g later)")
-
-    # = THE IMAGE IS UFS2, AND THIS ASSERTS IT RATHER THAN TRUSTING `-o version=2` =========
+    # This builder used to write the FFS image with the FreeBSD toolchain `makefs`. It now goes through
+    # the SAME easyfsmod path every Linux guest uses: `agentdisk.build_and_boot(fs="ufs2")` boots the
+    # easyfsmod FreeBSD appliance ONCE, its own `newfs -U` formats the 128 GiB sparse target, extracts
+    # the tree, and then the guest is configured over easyvm-agent (pwd_mkdb / ssh-keygen / sshd - the
+    # BSD binaries that cannot run on the Linux host). One disk maker for every guest.
     #
-    # NetBSD'S OWN `makefs` writes UFS2 here. It is the same tool Debian packages, and for NETBSD the
-    # superblock at 0x2000 (`SBLOCK_UFS1`) is NOT a problem: NetBSD's UFS2 reader accepts it, because
-    # NetBSD's makefs is where this layout comes from in the first place - FreeBSD is the one that
-    # insists on `SBLOCK_UFS2` = 0x10000 and a matching cylinder-group geometry.
-    #
-    # SO NOTHING HERE NEEDS FREEBDS'S MAKEFS. The check exists because `-o version=2` failing to take
-    # effect would silently produce the 1980s UFS1 layout - 32-bit block pointers, 2 GiB file limit,
-    # January 2038 timestamps - and such a disk still BOOTS, so nothing else would notice.
-    _assert_ufs2(raw)
-
-    # = BOOT IT, LET THE GUEST RUN ITS OWN easyvm-bootstrap.sh ==========================
-    #
-    # THE THREE THINGS A BSD GUEST NEEDS THAT NO LINUX HOST CAN DO FOR IT - `pwd_mkdb` (build the
-    # password databases libc/PAM read), `ssh-keygen -A` (host keys sshd refuses to start without),
-    # and starting sshd - are BSD BINARIES that cannot run here. So, exactly as the seven Linux
-    # distributions do, the disk is BOOTED and the guest runs `easyvm-bootstrap.sh` from `/etc/rc.local`.
-    # The script is placed in the tree (soon-to-be-disk) at `/opt/easyvm-bootstrap.sh` as well, so a
-    # guest that cannot fetch it from the bridge still runs it.
-    _base = seedboot.bsd_bootstrap_script(hostname="easyvm-netbsd")
-    # = SET THE PASSWORD WITH NETBSD'S `chpass -p`, WHICH ALSO REBUILDS pwd.db ==============
-    # MEASURED: NetBSD 11.1 base+etc has NO `pwd_mkdb`, `chpasswd`, `pw` or `usermod` (only `passwd`,
-    # `chpass`, `pwhash`) - so `vmuser` never entered `pwd.db` and sshd answered "illegal user"/refused
-    # = SET THE PASSWORD WITH NETBSD'S OWN `pwhash` + `usermod -p`, THEN `pwd_mkdb` =========
-    # MY EARLIER "no pwd_mkdb" WAS WRONG: it came from a CORRUPT (truncated) base.tar.xz. NetBSD 11.1
-    # base DOES ship `pwd_mkdb`, `useradd`, `usermod`, `vipw`. The real failure was the HASH FORMAT:
-    # a `$6$` sha512-crypt from the Linux host's openssl is not accepted by NetBSD's `crypt()` at
-    # login. The bootstrap runs INSIDE the NetBSD guest, so `pwhash` makes a NetBSD-native hash; we
-    # write it with `usermod -p` (batch, no tty) and rebuild pwd.db with `pwd_mkdb`.
-    _pw = (
-        "\necho '== netbsd: set password with pwhash + usermod -p + pwd_mkdb ==' > /dev/console\n"
-        "H=$(pwhash vmpass 2>/dev/console); echo \"pwhash=$H\" > /dev/console;\n"
-        "[ -n \"$H\" ] || H=$(openssl passwd -6 vmpass);\n"
-        "for u in vmuser root; do usermod -p \"$H\" \"$u\" >/dev/console 2>&1; echo \"usermod[$u] rc=$?\" > /dev/console; done\n"
-        "pwd_mkdb -p /etc/master.passwd >/dev/console 2>&1; echo \"pwd_mkdb rc=$?\" > /dev/console;\n"
-        "echo \"mp[-2]=$(cut -d: -f2 /etc/master.passwd | head -2 | cut -c1-3 | tr '\\n' ' ')\" > /dev/console\n"
-    )
-    _anchor = "sync\necho EASYVM-BOOTSTRAP-DONE"
-    if _anchor in _base:
-        script = _base.replace(_anchor, _pw + "\n" + _anchor, 1)
-    else:
-        script = _pw + _base
-    local = root / "opt/easyvm-bootstrap.sh"
-    local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_text(script)
-    local.chmod(0o755)
-    # rc.local fetches via `ftp` (NetBSD's base has no curl/wget), and runs the local copy on failure.
-    seedboot.arm_rc(root, url="http://%s:%s/shared/easyvm-bootstrap.sh"
-                    % (seedboot.BRIDGE, seedboot.BRIDGE_PORT), fetch="ftp")
-    # = INJECT easyvm-agent (REVERSE CHANNEL): the install walk reaches the guest by vm.agent('/exec').
-    # MEASURED on netbsd 3d6e5b2: no agent in the disk -> "the guest agent never connected to
-    # 172.30.0.1:47590". Inject it via rc.local (BSD family), same as freebsd.
+    # NETBSD'S PASSWORD NEEDS ITS OWN HASH: a `$6$` sha512-crypt from the Linux host is NOT accepted by
+    # NetBSD's crypt(), so the in-guest step makes a NetBSD-native hash with `pwhash`, writes it with
+    # `usermod -p`, and rebuilds pwd.db. That runs as the FIRST agent step, before the shared BSD steps.
     import agentboot
+    import agentdisk
+
     agentboot.inject(root, family="rc",
                      binary=agentboot.agent_binary(work, os_name="netbsd"))
-    # THE DISK MUST BE REBUILT: arm_rc, the local copy and the agent changed the tree AFTER makefs.
-    run([makefs, "-t", "ffs", "-s", "8g", "-f", "80000", "-o", "version=2",
-         str(raw), str(root)], step="makefs (toolchain, UFS2, 8g) - after the boot hook")
-    _assert_ufs2(raw)
 
-    vm = AsyncEasyVM(os.environ.get("EASYVM_HTTP", "http://daemon:8080"),
-                     work=str(work), daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
-    asyncio.run(seedboot.run(
-        vm, work, tree=root, disk=raw.name,
-        args=[
+    raw = work / (PREFIX + ".raw")
+    _netbsd_pw = (
+        # NetBSD-native password hash, then rebuild the password db libc/PAM read.
+        "H=$(pwhash vmpass 2>/dev/null); [ -n \"$H\" ] || H=$(openssl passwd -6 vmpass); "
+        "for u in vmuser root; do usermod -p \"$H\" \"$u\" 2>/dev/null || true; done; "
+        "pwd_mkdb -p /etc/master.passwd 2>/dev/null || pwd_mkdb /etc/master.passwd 2>/dev/null || true"
+    )
+    steps = [_netbsd_pw] + agentdisk.bsd_bootstrap_steps(hostname="easyvm-netbsd")
+
+    daemon_url = os.environ.get("EASYVM_HTTP", "http://daemon:8080")
+    vm = AsyncEasyVM(daemon_url, work=str(work),
+                     daemon_work=os.environ.get("EASYVM_DAEMON_WORK", "/work"))
+    asyncio.run(agentdisk.build_and_boot(
+        vm, work, daemon_url=daemon_url, tree=root, disk=raw.name,
+        distro="netbsd", spec={}, args=[
             "-machine", "microvm,accel=kvm,acpi=off,pic=on,rtc=on,pcie=off,graphics=off",
             "-cpu", "Skylake-Client-v4", "-smp", "2", "-m", "1024",
             "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
             "-device", "virtio-serial-device",
             "-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0",
             "-serial", "file:console.log",
-            "-drive", "file=%s,if=none,format=raw,discard=unmap,id=target" % raw.name,
-            "-device", "virtio-blk-device,drive=target",
-            # = `virtio-mmio.force-legacy=false` IS REQUIRED FOR THE NIC TO BIND ==============
-            #
-            # MEASURED on netbsd-minimal 73b550b: the boot log showed only `virtio2 at pv0` (the
-            # block device) and NO `vioif0` - the virtio-net device never attached, so the guest had
-            # no interface and every bootstrap fetch was `Can't assign requested address`. FreeBSD's
-            # command line already carries this global (qemu defaults virtio-mmio to LEGACY, and
-            # NetBSD's MICROVM virtio driver binds the MODERN interface); NetBSD's line was missing it.
             "-global", "virtio-mmio.force-legacy=false",
             "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
             "-device", "virtio-net-device,netdev=net0,mac=52:54:00:56:4d:01",
             "-kernel", kernel.name,
             "-append", "root=ld0a console=com rw",
         ],
-        script=script, family="rc", boot_marker="Copyright", allow_skip=False, fetcher="ftp"))
+        fs="ufs2", size_gib=128, boot_marker="Copyright", steps=steps))
 
-    # PAD THE SMALL FFS TO THE FULL 128 GiB DISK, SPARSELY (the guest resize_ffs-es it on first boot).
-    seedboot.sparse_ufs_disk(raw, final_gib=128)
-
-    # PUBLISH THE SPARSE RAW AS A ZSTD STREAM (as every Linux builder does): `push` sends the APPARENT
-    # size and a sparse FFS is mostly holes; `oci.pull` turns `*.zst` back into the plain disk.
+    # PUBLISH THE SPARSE RAW AS A ZSTD STREAM (as every Linux builder does).
     allocated = raw.stat().st_blocks * 512 / 1048576
     log("compressing %s (%.0f MiB allocated) -> .zst" % (raw.name, allocated))
     packed = raw.with_name(raw.name + ".zst")
