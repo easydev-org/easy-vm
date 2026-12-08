@@ -480,9 +480,17 @@ async def run_smoke(work, smoke: dict, *, binary: str) -> None:
             deadline = __import__("time").monotonic() + budget
             code, out = 1, ""
             last_err = ""
+            # = GIVE THE PROBE A NIXOS PATH ==========================================
+            #
+            # MEASURED on NixOS 26.11: the agent connected (init=/sbin/init fixed it) but the probe
+            # `id -un; uname -srm` returned 127 because the guest's /bin/sh PATH has no coreutils.
+            # `/run/current-system/sw/bin` is the NixOS running-system profile (coreutils, etc.); it is
+            # harmless on FHS guests (the dir simply does not exist, PATH just gains a dead entry).
+            probe = "export PATH=/run/current-system/sw/bin:$PATH; " + (smoke.get("agent_cmd")
+                                                                       or "id -un; uname -srm")
             while __import__("time").monotonic() < deadline:
                 try:
-                    code, out = await vm.exec_agent("id -un; uname -srm")
+                    code, out = await vm.exec_agent(probe)
                     if code == 0 and (out or "").strip():
                         break
                 except Exception as e:  # noqa: BLE001 - not connected yet
