@@ -84,7 +84,8 @@ async def main() -> int:
             for jn, jr in tr.jobs.items():
                 if jr.ok:
                     continue
-                print(f"    --- {jn} (error={jr.error!r}, exit={getattr(jr.result,'exit',None)}) ---")
+                print(f"    --- {jn} (error={jr.error!r}, exit={getattr(jr.result,'exit',None)}, "
+                      f"result.error={getattr(jr.result,'error','')!r}) ---")
                 out = jr.result.output if jr.result else []
                 for ln in out[-40:]:
                     print("      " + ln)
