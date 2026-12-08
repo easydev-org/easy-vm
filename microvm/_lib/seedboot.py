@@ -661,6 +661,7 @@ def ensure_network(tree: pathlib.Path, iface: str = "eth0") -> None:
     for base in ("/usr/lib/systemd/system/", "/lib/systemd/system/"):
         if (tree / base / "systemd-resolved.service").exists():
             mask = tree / "etc/systemd/system/systemd-resolved.service"
+            mask.parent.mkdir(parents=True, exist_ok=True)  # NixOS squashfs /etc is minimal - no systemd/system dir
             if mask.exists() or mask.is_symlink():
                 mask.unlink()
             mask.symlink_to("/dev/null")
