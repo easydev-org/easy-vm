@@ -110,42 +110,76 @@ def _find_in_store(tree: pathlib.Path, glob_pat: str, rel: str) -> str | None:
     return None
 
 
-def _agent_unit(tree: pathlib.Path, env: str) -> str:
-    """The systemd unit for easyvm-agent, portable across FHS (debian/ubuntu/...) and NixOS.
+def _agent_netscript(tree: pathlib.Path) -> tuple[str, str]:
+    """Write a standalone network-bringup SCRIPT into the tree and return (interp, script_path).
 
-    NixOS has NO `/bin/sh` and NO `/sbin/ip`; the old ExecStartPre `sh -c '...ip...'` failed with
-    status 127 and the agent never started (the whole build then hung, then failed). On NixOS we
-    resolve bash and ip from the store at INJECT time; if either is missing the pre is omitted and the
-    static address is left to networkd (whose unit is enabled separately). On FHS guests nothing
-    changes.
+    = WHY A SCRIPT AND NOT AN INLINE `ExecStartPre=-bash -c '...'` ==========================
+
+    MEASURED on NixOS 26.11: systemd EXPANDS `$VAR` / `${VAR}` inside a unit file BEFORE the shell
+    ever sees them. So an inline pre containing `n=${i##*/}` and `$n` was mangled - systemd replaced
+    `${i##*/}` with an empty string and logged `Invalid environment variable name: i##*/`, the loop
+    never configured the interface, and the agent could not reach 172.30.0.1. A script FILE is
+    opaque to systemd: it runs the file via its shebang and never touches the `$` logic inside.
+
+    The interpreter is /bin/sh on FHS guests, or the store's bash on NixOS (no /bin/sh exists there).
+    `ip` is added to PATH for FHS; NixOS uses its absolute store ip.
     """
     has_binsh = (tree / "bin" / "sh").exists() or (tree / "usr" / "bin" / "sh").exists()
     if has_binsh:
-        pre = ("ExecStartPre=/bin/sh -c 'IP=$(command -v ip || echo /sbin/ip); "
-               "for i in /sys/class/net/*; do n=$(basename $i); [ $n = lo ] && continue; "
-               "$IP link set $n up 2>/dev/null; "
-               "$IP addr add 172.30.0.2/24 dev $n 2>/dev/null; "
-               "$IP route add default via 172.30.0.1 dev $n 2>/dev/null; done'\n")
+        interp = "/bin/sh"
+        ip_expr = "IP=$(command -v ip || echo /sbin/ip)"
+        body = (
+            "#!/bin/sh\n"
+            "%s\n"
+            "for i in /sys/class/net/*; do\n"
+            "  n=${i##*/}\n"
+            '  [ "$n" = lo ] && continue\n'
+            '  "$IP" link set "$n" up 2>/dev/null\n'
+            '  "$IP" addr add 172.30.0.2/24 dev "$n" 2>/dev/null\n'
+            '  "$IP" route add default via 172.30.0.1 dev "$n" 2>/dev/null\n'
+            "done\n"
+            "exit 0\n" % ip_expr
+        )
     else:
-        # NixOS: absolute store paths, discovered at inject time.
         bash = _find_in_store(tree, "*bash-*", "bin/bash") or _find_in_store(tree, "*bash*", "bin/bash")
         ip = _find_in_store(tree, "*iproute2*", "bin/ip")
-        pre = ""
-        if bash and ip:
-            pre = ("ExecStartPre=-%s -c 'for i in /sys/class/net/*; do n=${i##*/}; "
-                   "[ \"$n\" = lo ] && continue; %s link set $n up 2>/dev/null; "
-                   "%s addr add 172.30.0.2/24 dev $n 2>/dev/null; "
-                   "%s route add default via 172.30.0.1 dev $n 2>/dev/null; done'\n"
-                   % (bash, ip, ip, ip))
-        # If bash/ip are not in the store, omit the pre entirely: the networkd unit (enabled in
-        # ensure_network) is then the ONLY address source. This never breaks FHS guests.
+        if not (bash and ip):
+            return "", ""  # cannot write a usable script; omit the pre (networkd handles it)
+        interp = bash
+        body = (
+            "#!%s\n"
+            "IP=%s\n"
+            "for i in /sys/class/net/*; do\n"
+            "  n=${i##*/}\n"
+            '  [ "$n" = lo ] && continue\n'
+            '  "$IP" link set "$n" up 2>/dev/null\n'
+            '  "$IP" addr add 172.30.0.2/24 dev "$n" 2>/dev/null\n'
+            '  "$IP" route add default via 172.30.0.1 dev "$n" 2>/dev/null\n'
+            "done\n"
+            "exit 0\n" % (bash, ip)
+        )
+    sp = tree / "usr" / "local" / "bin" / "easyvm-agent-net"
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text(body)
+    sp.chmod(0o755)
+    return interp, "/usr/local/bin/easyvm-agent-net"
+
+
+def _agent_unit(tree: pathlib.Path, env: str) -> str:
+    """The systemd unit for easyvm-agent, portable across FHS (debian/ubuntu/...) and NixOS.
+
+    The network-bringup step is a SEPARATE script file (see _agent_netscript), never an inline
+    `-c '...'`: systemd expands `$` inside unit files, which silently broke the inline version on
+    NixOS. ExecStartPre runs the file (no `$` in the path) and is prefixed `-` so a network hiccup can
+    never block the agent from starting.
+    """
+    _interp, script = _agent_netscript(tree)
+    pre = ("ExecStartPre=-%s\n" % script) if script else ""
     return (
         "[Unit]\nDescription=easyvm-agent - HTTP agent for host-side disk editing\n"
         "After=network.target\n\n"
         "[Service]\n# ROOT, ALWAYS: mount/mkfs/newfs/zpool/chroot on the target disk\n"
         "User=root\nEnvironment=%s\n"
-        # BRING UP THE FIXED ADDRESS BEFORE STARTING (FHS) - on NixOS this becomes an absolute-path
-        # pre, or is omitted (networkd handles it). See _agent_unit.
         "%s"
         "ExecStart=%s -connect %s\nRestart=always\nRestartSec=1\n\n"
         "[Install]\nWantedBy=multi-user.target\n" % (env, pre, AGENT_INSTALL, AGENT_CONNECT))
