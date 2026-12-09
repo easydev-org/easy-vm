@@ -95,8 +95,46 @@ async def _build(distro: str, work: pathlib.Path) -> None:
     await run_builder(builder, work, consts.get("BUILD_PARAM"), consts.get("BUILD_VALUE"))
 
 
+def _provision_toolchain() -> None:
+    """Install what the smoke boot needs on a bare runner — the SAME provisioning the old ci.py plan did
+    in its toolchain/prepare jobs. easy-hypervisor (the VMM) is another repo's released artifact; we FETCH
+    it, we do not reimplement it. Idempotent: skips if the binary is already present."""
+    if os.path.exists("/usr/local/bin/easy-hypervisor"):
+        return
+    need = [c for c in ("zstd", "ip", "dnsmasq", "gh", "curl") if not _have(c)]
+    if need:
+        subprocess.run(["sudo", "-n", "apt-get", "-qq", "update"], check=False)
+        subprocess.run(
+            ["sudo", "-n", "apt-get", "-y", "-qq", "install", "--no-install-recommends", *need],
+            check=False,
+        )
+    tok = os.environ.get("GITHUB_TOKEN", "")
+    env = dict(os.environ, GH_TOKEN=tok)
+    repo = os.environ.get("EASY_HYPERVISOR_REPO", "easydev-org/easy-hypervisor")
+    # newest successful `build` run's artifact, downloaded with gh (follows blob redirects with auth)
+    try:
+        rid = subprocess.run(
+            ["gh", "api", f"repos/{repo}/actions/runs?per_page=20",
+             "--jq", '[.workflow_runs[]|select(.name=="build" and .conclusion=="success")][0].id'],
+            capture_output=True, text=True, env=env, check=True,
+        ).stdout.strip()
+        os.makedirs("/tmp/eh", exist_ok=True)
+        subprocess.run(["gh", "run", "download", rid, "-R", repo, "-D", "/tmp/eh"], check=True, env=env)
+        found = next(pathlib.Path("/tmp/eh").rglob("easy-hypervisor"))
+        subprocess.run(["sudo", "-n", "install", "-m755", str(found), "/usr/local/bin/easy-hypervisor"], check=True)
+    except Exception as e:  # pragma: no cover
+        print(f"WARN: could not provision easy-hypervisor: {e}", file=sys.stderr)
+
+
+def _have(cmd: str) -> bool:
+    from shutil import which
+
+    return which(cmd) is not None
+
+
 async def _smoke(distro: str, work: pathlib.Path) -> None:
     _ensure_paths()
+    _provision_toolchain()
     from hypervisor import run_smoke  # type: ignore
 
     consts = _constants(distro)
