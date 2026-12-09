@@ -31,7 +31,7 @@ jobs:
     uses: easydev-org/gha-runner/.github/workflows/orchestrate.yml@main
     with:
       path: .
-      entry: ci.py
+      entry: ci.ts
       targets: ${{ github.event.inputs.targets || 'all' }}
       relay: ${{ github.event.inputs.relay || '' }}
     secrets: inherit

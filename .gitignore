@@ -3,3 +3,5 @@ __pycache__/
 *.raw
 *.raw.zst
 *.log
+node_modules/
+.eae/
